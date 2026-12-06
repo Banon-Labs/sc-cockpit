@@ -13,6 +13,7 @@ mod fill_cmd;
 mod focus;
 mod lock;
 mod panel;
+mod report_cmd;
 mod sender;
 mod shipview;
 mod social;
@@ -150,6 +151,16 @@ fn main() -> glib::ExitCode {
     }
     if let Some(cmd) = args.telemetry {
         return telemetry_cmd::run(cmd);
+    }
+    if args.report {
+        return report_cmd::run();
+    }
+    // The dashboard run keeps a log and leaves a local report on a panic (SPEC §9).
+    if let Some(dir) = report_cmd::data_dir() {
+        if let Err(e) = report_cmd::start_log(&dir) {
+            eprintln!("app log: {e}; continuing without one");
+        }
+        report_cmd::install_panic_hook(dir);
     }
     // The AppImage uses the system's GTK; older than 4.12 lacks calls we use.
     if (gtk::major_version(), gtk::minor_version()) < (4, 12) {

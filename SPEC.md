@@ -14,7 +14,7 @@ turn off the in-game HUD. It can also trigger the player's own keybinds.
 
 | Input | What it provides | Status |
 |---|---|---|
-| Game telemetry (a gRPC stream the game serves on `127.0.0.1:2942`) | observed: vehicle identity, lights, weapons and shield power, coupled mode, seat, player health; expected but **not yet seen**: flight data (speed, heading), hull, contracts, location | settled for 4.10 LIVE: enabled by `GRPC_CLIENT_SERVER_ENABLED=true` in the launcher's environment; plaintext gRPC, server-streaming `GameTelemetryService/TelemetryStream`, protobuf frames (see `SOURCES.md`). Field list partly settled. 5.0 enable path (reportedly `user.cfg` lines) **UNKNOWN** |
+| Game telemetry (a gRPC stream the game serves on `127.0.0.1:2942`) | observed: vehicle identity, lights, weapons and shield power, coupled mode, seat, player health, flight data (speed, vertical speed, altitude, heading, g load); expected but **not yet seen**: hull, contracts, location | settled for 4.10 LIVE: enabled by `GRPC_CLIENT_SERVER_ENABLED=true` in the launcher's environment; plaintext gRPC, server-streaming `GameTelemetryService/TelemetryStream`, protobuf frames (see `SOURCES.md`). Field list partly settled. 5.0 enable path (reportedly `user.cfg` lines) **UNKNOWN** |
 | `Game.log` | session events, including the game server id | settled for login, server join, shard id, vehicle control, quantum target, objectives, HUD notices (see `SOURCES.md`); other events still open |
 | `USER.cfg` | game settings; on 5.0 possibly whether telemetry is on | format is plain `key = value` lines, file is `user.cfg` on disk (see `SOURCES.md`); on 4.10 LIVE it does not control telemetry |
 | Keybind XML (the player's active bindings plus the game's default table) | the keyboard key for each game action | settled: `actionmaps.xml` for changes, `defaultProfile.xml` in `Data.p4k` for defaults (see `SOURCES.md`) |
@@ -236,8 +236,7 @@ Needs a relay server run by this project. All of it is opt-in.
 - Packaging: **decided: AppImage** for Linux. No sandbox, so the
   app can read `/proc`, the Wine prefix, `~/.config/starcitizen-lug`, the
   Hyprland socket and `/dev/uinput`. Self-update (SS9) replaces the AppImage from
-  a release feed. Where releases are hosted is open: the repository has no
-  remote by design. **Decided:** the AppImage carries the app and `gtk4-layer-shell` and
+  a release feed. Where releases are hosted is open. **Decided:** the AppImage carries the app and `gtk4-layer-shell` and
   uses the system's GTK 4 (4.12 or newer) and its Wayland and graphics
   libraries; it says so plainly on systems with an older GTK. The usual GTK
   bundler forces the X11 backend, which has no layer-shell, so the packaging
@@ -251,7 +250,7 @@ Needs a relay server run by this project. All of it is opt-in.
   (a gap over another window took focus from the game in the live test).
 - Ship view: **decided: one generic, self-made 3D shape** (the same
   for every ship) turned by the attitude estimate. No CIG models or art. The
-  speed and heading fields it needs still have to be mapped in game.
+  speed, vertical speed and heading fields it uses are mapped from an in-game capture (`research/captures/flight1.log`).
 - Social server: **decided: in v1** (SPEC §8). Opens new questions
   before it can be built: who hosts the relay and where, how sign-in works,
   moderation of presets and blocks, data kept and for how long, and the

@@ -18,6 +18,8 @@ pub const USAGE: &str = "usage: sc-cockpit [options]
   --relay-check URL      connect to a relay, check it answers, and exit (sends nothing)
   --fill-binds CMD       plan | apply | undo: give dashboard actions without a keyboard key
                          a spare one in actionmaps.xml (apply/undo only with the game closed)
+  --report               save a local report bundle (log, last crash, versions; home path
+                         and user name removed), print what is in it, and exit; sends nothing
   -h, --help             this text";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,7 @@ pub struct Args {
     pub fields: Option<PathBuf>,
     pub list_monitors: bool,
     pub list_buttons: bool,
+    pub report: bool,
     pub help: bool,
 }
 
@@ -67,6 +70,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         fields: None,
         list_monitors: false,
         list_buttons: false,
+        report: false,
         help: false,
     };
     let mut corner: Option<(bool, bool)> = None;
@@ -108,6 +112,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                     other => return Err(format!("--fill-binds: expected plan, apply or undo, not {other}")),
                 })
             }
+            "--report" => a.report = true,
             "-h" | "--help" => a.help = true,
             other => return Err(format!("unknown option {other}")),
         }
@@ -139,5 +144,6 @@ mod tests {
         assert!(p(&["--telemetry", "maybe"]).is_err());
         assert_eq!(p(&["--fill-binds", "undo"]).unwrap().fill, Some(FillCmd::Undo));
         assert!(p(&["--fill-binds"]).is_err());
+        assert!(p(&["--report"]).unwrap().report);
     }
 }
