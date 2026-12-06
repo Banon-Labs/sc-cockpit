@@ -95,20 +95,24 @@ pub fn install_panic_hook(dir: PathBuf) {
     }));
 }
 
+/// Write a bundle now; its path and exactly what is in it, as text.
+pub fn save() -> Result<(PathBuf, String), String> {
+    let dir = data_dir().ok_or("neither XDG_DATA_HOME nor HOME is set")?;
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    bundle(&dir).map_err(|e| e.to_string())
+}
+
+/// The line shown with a saved report.
+pub fn saved_note(path: &Path) -> String {
+    format!("report saved to {}\nIt stays on this computer: nothing was sent. Attach it to a bug report yourself if you want to.", path.display())
+}
+
 /// `--report`: write a bundle now and print exactly what is in it.
 pub fn run() -> glib::ExitCode {
-    let Some(dir) = data_dir() else {
-        eprintln!("report: neither XDG_DATA_HOME nor HOME is set");
-        return glib::ExitCode::FAILURE;
-    };
-    if let Err(e) = fs::create_dir_all(&dir) {
-        eprintln!("report: {}: {e}", dir.display());
-        return glib::ExitCode::FAILURE;
-    }
-    match bundle(&dir) {
+    match save() {
         Ok((path, text)) => {
             print!("{text}");
-            println!("\nreport saved to {}\nIt stays on this computer: nothing was sent. Attach it to a bug report yourself if you want to.", path.display());
+            println!("\n{}", saved_note(&path));
             glib::ExitCode::SUCCESS
         }
         Err(e) => {

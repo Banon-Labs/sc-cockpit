@@ -261,6 +261,47 @@ fn label(text: &str, class: &str) -> gtk::Label {
     l
 }
 
+/// The saved report's path and contents (SPEC §9), shown under the header by REPORT. Read-only
+/// and not focusable, so showing it never takes keyboard focus from the game.
+fn report_view(button: &gtk::Button) -> gtk::Box {
+    let view = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    view.add_css_class("report");
+    view.set_visible(false);
+    let note = label("", "status");
+    note.set_wrap(true);
+    view.append(&note);
+    let text = gtk::TextView::new();
+    text.set_editable(false);
+    text.set_cursor_visible(false);
+    text.set_focusable(false);
+    text.set_monospace(true);
+    text.set_wrap_mode(gtk::WrapMode::WordChar);
+    let scroll = gtk::ScrolledWindow::builder().child(&text).min_content_height(220).max_content_height(420).propagate_natural_height(true).build();
+    view.append(&scroll);
+    let close = gtk::Button::with_label("CLOSE REPORT");
+    close.add_css_class("hdr-btn");
+    close.set_focus_on_click(false);
+    close.set_halign(gtk::Align::Start);
+    view.append(&close);
+    let v = view.clone();
+    close.connect_clicked(move |_| v.set_visible(false));
+    let v = view.clone();
+    button.connect_clicked(move |_| {
+        match crate::report_cmd::save() {
+            Ok((path, body)) => {
+                note.set_text(&crate::report_cmd::saved_note(&path));
+                text.buffer().set_text(&body);
+            }
+            Err(e) => {
+                note.set_text(&format!("report: {e}"));
+                text.buffer().set_text("");
+            }
+        }
+        v.set_visible(true);
+    });
+    view
+}
+
 impl Dashboard {
     pub fn new(shell: Rc<Shell>, map: FieldMap, placement_note: Option<String>, buttons: Result<Vec<Resolved>, String>, social: Rc<Social>) -> Rc<Self> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -296,6 +337,11 @@ impl Dashboard {
         reset.set_focus_on_click(false);
         reset.set_tooltip_text(Some("dock all panels and restore the default layout and buttons"));
         header.append(&reset);
+        let report = gtk::Button::with_label("REPORT");
+        report.add_css_class("hdr-btn");
+        report.set_focus_on_click(false);
+        report.set_tooltip_text(Some("save a local report (log, last crash, versions; home path and user name removed) and show what is in it; nothing is sent"));
+        header.append(&report);
         // The dashboard takes no keyboard, so a click is the only way to close it.
         let quit = gtk::Button::with_label("QUIT");
         quit.add_css_class("hdr-btn");
@@ -314,6 +360,7 @@ impl Dashboard {
         let peek_note = label("", "peek-note");
         peek_note.set_visible(false);
         root.append(&peek_note);
+        root.append(&report_view(&report));
         if let Some(n) = placement_note {
             let w = label(&n, "warn");
             w.set_wrap(true);
