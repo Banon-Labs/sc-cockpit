@@ -30,7 +30,9 @@ pub struct Social {
     view: RefCell<Option<View>>,
     note: RefCell<String>,
     last_status: Cell<Option<Instant>>,
-    me: RefCell<std::rc::Weak<Social>>,
+    /// The game server (shard) from `Game.log` while the game runs.
+    server: RefCell<Option<String>>,
+    me:RefCell<std::rc::Weak<Social>>,
     /// Built once: their text survives re-rendering.
     fields: RefCell<Vec<Rc<TextField>>>,
 }
@@ -67,6 +69,9 @@ fn status_line(s: &MemberStatus) -> String {
     if let Some(m) = &s.flight_mode {
         parts.push(m.clone());
     }
+    if let Some(sp) = s.speed.filter(|v| v.is_finite()) {
+        parts.push(format!("{sp:.0} m/s"));
+    }
     match (&s.location, s.location_hidden, &s.star_system) {
         (_, true, Some(sys)) => parts.push(format!("{sys} (location hidden)")),
         (_, true, None) => parts.push("location hidden".into()),
@@ -80,6 +85,22 @@ fn status_line(s: &MemberStatus) -> String {
         parts.push(format!("server {sv}"));
     }
     if parts.is_empty() { "no status yet".into() } else { parts.join(" · ") }
+}
+
+/// The status as it goes to the party: the player's name, the game server
+/// from `Game.log`, and the hide switches applied.
+fn outgoing(mut st: MemberStatus, cfg: &SocialSettings, server: Option<String>) -> MemberStatus {
+    st.name = cfg.name.clone();
+    st.server = server;
+    if cfg.hide_location {
+        st.location = None;
+        st.location_hidden = true;
+    }
+    if cfg.hide_server {
+        st.server = None;
+        st.server_hidden = true;
+    }
+    st
 }
 
 impl Social {
@@ -100,6 +121,7 @@ impl Social {
             view: RefCell::new(None),
             note: RefCell::new(note),
             last_status: Cell::new(None),
+            server: RefCell::new(None),
             me: RefCell::new(std::rc::Weak::new()),
             fields: RefCell::new(Vec::new()),
         });
@@ -218,23 +240,19 @@ impl Social {
     }
 
     /// Feed the player's state; sent to parties at most every 2 seconds and only when it changed.
-    pub fn status(&self, mut st: MemberStatus) {
+    pub fn status(&self, st: MemberStatus) {
         if self.cmd.borrow().is_none() || self.last_status.get().is_some_and(|t| t.elapsed().as_secs_f32() < 2.0) {
             return;
         }
-        let cfg = self.settings.borrow();
-        st.name = cfg.name.clone();
-        if cfg.hide_location {
-            st.location = None;
-            st.location_hidden = true;
-        }
-        if cfg.hide_server {
-            st.server = None;
-            st.server_hidden = true;
-        }
-        drop(cfg);
+        let st = outgoing(st, &self.settings.borrow(), self.server.borrow().clone());
         self.last_status.set(Some(Instant::now()));
         self.send(Cmd::Status(st));
+    }
+
+    /// The game's state from the `Game.log` watcher: running, and the game
+    /// server (shard) it joined.
+    pub fn game(&self, running: bool, server: Option<String>) {
+        *self.server.borrow_mut() = server.filter(|_| running);
     }
 
     fn toggle(&self, text: &str, on: bool, tip: &str, set: impl Fn(&mut SocialSettings) + 'static) -> gtk::Button {
@@ -430,5 +448,25 @@ impl Social {
                 b.append(&label(n, "tile-note"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_and_server_go_out_and_show() {
+        let cfg = SocialSettings { name: "Ann".into(), ..Default::default() };
+        let st = outgoing(MemberStatus { ship: Some("Cutter".into()), speed: Some(212.4), ..Default::default() }, &cfg, Some("pub_euw1b_123".into()));
+        assert_eq!(st.name, "Ann");
+        assert_eq!(st.server.as_deref(), Some("pub_euw1b_123"));
+        assert_eq!(status_line(&st), "Cutter · 212 m/s · server pub_euw1b_123");
+        // Hide game server: nothing about it goes out, and the others see that it is hidden.
+        let hidden = SocialSettings { hide_server: true, ..cfg };
+        let st = outgoing(MemberStatus { speed: Some(3.0), ..Default::default() }, &hidden, Some("pub_euw1b_123".into()));
+        assert_eq!((st.server.as_deref(), st.server_hidden), (None, true));
+        assert_eq!(status_line(&st), "3 m/s · server hidden");
+        assert_eq!(status_line(&MemberStatus { speed: Some(f32::NAN), ..Default::default() }), "no status yet");
     }
 }

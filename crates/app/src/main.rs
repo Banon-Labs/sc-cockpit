@@ -208,7 +208,8 @@ fn main() -> glib::ExitCode {
             layout: RefCell::new(layout),
             layout_path,
         });
-        let dash = ui::Dashboard::new(shell, map.clone(), placement_note, buttons, social::Social::new(args.relay.clone()));
+        let social = social::Social::new(args.relay.clone());
+        let dash = ui::Dashboard::new(shell, map.clone(), placement_note, buttons, social.clone());
         window.set_child(Some(dash.root()));
         // Popped-out panels are windows of the app too; closing the dashboard ends it.
         let a = app.clone();
@@ -230,6 +231,8 @@ fn main() -> glib::ExitCode {
         let srx = status::start();
         glib::spawn_future_local(async move {
             while let Ok(s) = srx.recv().await {
+                // The game server (shard) from Game.log, for the party (hide-server applies).
+                social.game(s.running, s.session.shard.clone());
                 dash.show_status(&status::describe(&s), s.running);
             }
         });
