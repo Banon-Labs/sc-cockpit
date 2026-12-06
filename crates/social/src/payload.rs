@@ -13,6 +13,16 @@ pub const MAX_NAME_CHARS: usize = 24;
 /// the text never travels, so no free text reaches the party (SPEC §8).
 pub const PRESETS: &[&str] = &["On my way", "Need help here", "Ready", "Wait for me", "Thanks", "Leaving soon"];
 
+/// Emotes: a fixed list (this project's own wording), sent by index like
+/// presets, so no free text travels. Each is shown as "<name> <text>".
+pub const EMOTES: &[(&str, &str)] = &[("o7", "salutes o7"), ("wave", "waves"), ("thumbs up", "gives a thumbs up"), ("laugh", "laughs"), ("cheer", "cheers"), ("facepalm", "facepalms")];
+
+/// What a received emote says after the sender's name; `None` for an
+/// index this build does not know.
+pub fn emote_text(index: u16) -> Option<&'static str> {
+    EMOTES.get(usize::from(index)).map(|(_, t)| *t)
+}
+
 /// The text of a received preset; `None` for an index this build does not know.
 pub fn preset_text(index: u16) -> Option<&'static str> {
     PRESETS.get(usize::from(index)).copied()
@@ -105,6 +115,14 @@ mod tests {
         assert_eq!(preset_text(PRESETS.len() as u16 - 1), Some("Leaving soon"));
         assert_eq!(preset_text(PRESETS.len() as u16), None);
         assert_eq!(preset_text(u16::MAX), None);
+    }
+
+    #[test]
+    fn emotes_by_index() {
+        assert_eq!(emote_text(0), Some("salutes o7"));
+        assert_eq!(emote_text(EMOTES.len() as u16), None);
+        let m = PartyMsg::Emote(1);
+        assert_eq!(postcard::from_bytes::<PartyMsg>(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
     }
 
     #[test]

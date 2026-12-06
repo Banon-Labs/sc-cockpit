@@ -39,6 +39,7 @@ pub enum Cmd {
     SetOpen(PartyId, bool),
     Status(MemberStatus),
     Preset(PartyId, u16),
+    Emote(PartyId, u16),
     Beacon(BeaconKind),
     Invite(Key, PartyId),
     AcceptInvite(Key, PartyId),
@@ -188,6 +189,11 @@ pub fn beacon_name(kind: BeaconKind) -> &'static str {
     }
 }
 
+/// What a received emote shows: "<name> waves". Unknown index: dropped.
+fn emote_notice(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>, from: &Key, index: u16) -> Option<String> {
+    payload::emote_text(index).map(|t| format!("{} {t}", label(friends, statuses, from)))
+}
+
 fn notice(ui: &mut Ui, text: String) {
     ui.notices.push_back(text);
     while ui.notices.len() > 6 {
@@ -333,6 +339,12 @@ async fn session(
                                 notice(ui, n);
                             }
                         }
+                        Event::Emote { party, from, index } => {
+                            let st = s.parties.get(&party).and_then(|p| p.statuses.get(&from));
+                            if let Some(n) = emote_notice(&s.friends, st, &from, index) {
+                                notice(ui, n);
+                            }
+                        }
                         Event::Limited => notice(ui, "slow down: the relay limited a request".into()),
                         Event::Denied => notice(ui, "the relay did not allow that".into()),
                         Event::PartyChanged(party) => {
@@ -400,6 +412,7 @@ async fn session(
                         }
                     }
                     Cmd::Preset(p, i) => out.extend(s.to_party(&p, &PartyMsg::Preset(i))),
+                    Cmd::Emote(p, i) => out.extend(s.to_party(&p, &PartyMsg::Emote(i))),
                     Cmd::Beacon(kind) => {
                         for p in s.parties.keys().copied().collect::<Vec<_>>() {
                             out.extend(s.to_party(&p, &PartyMsg::Beacon { kind }));
@@ -446,6 +459,14 @@ mod tests {
         assert_eq!(preset_notice(&BTreeMap::new(), Some(&st), &k, 2), Some(format!("Ann #{tag}: Ready")));
         assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 0), Some(format!("#{tag}: On my way")));
         assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 999), None, "unknown index is dropped, not shown as a number");
+    }
+
+    #[test]
+    fn emotes_show_as_actions() {
+        let k = Identity::generate().public().identity;
+        let st = MemberStatus { name: "Ann".into(), ..Default::default() };
+        assert_eq!(emote_notice(&BTreeMap::new(), Some(&st), &k, 1), Some(format!("Ann #{} waves", codes::tag(&k))));
+        assert_eq!(emote_notice(&BTreeMap::new(), None, &k, 500), None);
     }
 
     #[test]

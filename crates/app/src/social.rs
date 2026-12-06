@@ -488,6 +488,13 @@ impl Social {
                     presets.insert(&self.act(text, Cmd::Preset(p.id, i as u16)), -1);
                 }
                 b.append(&presets);
+                let emotes = gtk::FlowBox::new();
+                emotes.set_selection_mode(gtk::SelectionMode::None);
+                emotes.set_max_children_per_line(6);
+                for (i, (name, _)) in sc_cockpit_social::payload::EMOTES.iter().enumerate() {
+                    emotes.insert(&self.act(name, Cmd::Emote(p.id, i as u16)), -1);
+                }
+                b.append(&emotes);
             }
         }
         for (party, from) in &v.join_requests {
