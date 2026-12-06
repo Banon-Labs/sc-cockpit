@@ -12,7 +12,11 @@ use gtk::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use sc_cockpit_core::layout::{Corner, Layout, PanelState};
 
-pub const MARGIN: i32 = 24;
+/// Gap between a popped-out panel and the monitor edges: none, so the panel
+/// sits flush (SPEC §10). With focus following the mouse, a gap over another
+/// window gave that window focus on the way to the panel in the live test
+/// (SOURCES.md, "Linux input and windows", the 24 px margin row).
+pub const MARGIN: i32 = 0;
 
 /// What every panel shares: the app, where to put pop-outs, the saved layout.
 pub struct Shell {
@@ -204,5 +208,13 @@ impl Panel {
         if self.state().popped {
             self.pop_out();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pop_outs_sit_flush_against_the_edges() {
+        assert_eq!(super::MARGIN, 0);
     }
 }
