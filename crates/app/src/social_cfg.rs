@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sc_cockpit_social::client::Friend;
+use sc_cockpit_social::payload::BeaconKind;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SocialSettings {
@@ -25,6 +26,43 @@ pub struct SocialSettings {
     pub hide_server: bool,
     #[serde(default)]
     pub appear_offline: bool,
+    /// Which beacon categories to receive; all off by default (SPEC §8).
+    #[serde(default)]
+    pub receive: BeaconReceive,
+}
+
+/// Per-category switches for received beacons. Off by default: a beacon
+/// that is not wanted is dropped on arrival and never shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeaconReceive {
+    #[serde(default)]
+    pub medical: bool,
+    #[serde(default)]
+    pub reinforcements: bool,
+    #[serde(default)]
+    pub mining: bool,
+    #[serde(default)]
+    pub fuel: bool,
+}
+
+impl BeaconReceive {
+    fn slot(&mut self, k: BeaconKind) -> &mut bool {
+        match k {
+            BeaconKind::Medical => &mut self.medical,
+            BeaconKind::Reinforcements => &mut self.reinforcements,
+            BeaconKind::Mining => &mut self.mining,
+            BeaconKind::Fuel => &mut self.fuel,
+        }
+    }
+
+    pub fn wants(mut self, k: BeaconKind) -> bool {
+        *self.slot(k)
+    }
+
+    pub fn toggle(&mut self, k: BeaconKind) {
+        let s = self.slot(k);
+        *s = !*s;
+    }
 }
 
 pub fn data_home() -> Option<PathBuf> {
@@ -126,6 +164,16 @@ mod tests {
         let s = SocialSettings { enabled: true, name: "A".into(), relay: "ws://127.0.0.1:7878".into(), hide_location: true, ..Default::default() };
         s.save(&sp).unwrap();
         assert_eq!(SocialSettings::load(&sp).unwrap(), s);
+        // Beacon categories: all off by default, saved per category.
+        let all = [BeaconKind::Medical, BeaconKind::Reinforcements, BeaconKind::Mining, BeaconKind::Fuel];
+        assert!(all.iter().all(|k| !SocialSettings::default().receive.wants(*k)));
+        let mut s2 = s.clone();
+        s2.receive.toggle(BeaconKind::Fuel);
+        assert!(s2.receive.wants(BeaconKind::Fuel) && !s2.receive.wants(BeaconKind::Medical));
+        s2.save(&sp).unwrap();
+        assert_eq!(SocialSettings::load(&sp).unwrap(), s2);
+        s2.receive.toggle(BeaconKind::Fuel);
+        assert!(!s2.receive.wants(BeaconKind::Fuel));
         let fp = friends_path(&dir);
         let f = vec![Friend { name: "Ben".into(), public: Identity::generate().public() }];
         save_friends(&fp, &f).unwrap();

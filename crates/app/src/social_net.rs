@@ -17,6 +17,8 @@ use sc_cockpit_social::wire::{self, ClientMsg, ServerMsg};
 use sc_cockpit_social::{Key, PartyId};
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::social_cfg::BeaconReceive;
+
 #[derive(Debug, Clone)]
 pub enum Cmd {
     AddFriend(String),
@@ -34,6 +36,8 @@ pub enum Cmd {
     Preset(PartyId, u16),
     Beacon(BeaconKind),
     Invite(Key, PartyId),
+    /// Which beacon categories to receive (changed without reconnecting).
+    Receive(BeaconReceive),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +83,7 @@ pub struct Config {
     pub identity: Identity,
     pub friends: Vec<Friend>,
     pub friends_path: Option<PathBuf>,
+    pub receive: BeaconReceive,
 }
 
 struct Ui {
@@ -87,6 +92,7 @@ struct Ui {
     notices: VecDeque<String>,
     link: Link,
     last_status: Option<MemberStatus>,
+    receive: BeaconReceive,
 }
 
 fn label(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>, k: &Key) -> String {
@@ -137,6 +143,21 @@ fn preset_notice(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus
     payload::preset_text(index).map(|t| format!("{}: {t}", label(friends, statuses, from)))
 }
 
+/// A received beacon, or `None` when its category is switched off (the
+/// default): then it is dropped unseen.
+fn beacon_notice(receive: BeaconReceive, friends: &BTreeMap<Key, Friend>, from: &Key, kind: BeaconKind) -> Option<String> {
+    receive.wants(kind).then(|| format!("beacon from {}: {}", label(friends, None, from), beacon_name(kind)))
+}
+
+pub fn beacon_name(kind: BeaconKind) -> &'static str {
+    match kind {
+        BeaconKind::Medical => "medical",
+        BeaconKind::Reinforcements => "reinforcements",
+        BeaconKind::Mining => "mining",
+        BeaconKind::Fuel => "fuel",
+    }
+}
+
 fn notice(ui: &mut Ui, text: String) {
     ui.notices.push_back(text);
     while ui.notices.len() > 6 {
@@ -158,9 +179,9 @@ pub fn start(cfg: Config) -> (async_channel::Sender<Cmd>, async_channel::Receive
 }
 
 async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_channel::Sender<View>) {
-    let Config { relay, name, visible, identity, friends, friends_path } = cfg;
+    let Config { relay, name, visible, identity, friends, friends_path, receive } = cfg;
     let mut s = Session::new(identity, &name, friends);
-    let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None };
+    let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive };
     let mut delay = Duration::from_secs(2);
     loop {
         ui.link = Link::Connecting;
@@ -264,7 +285,11 @@ async fn session(
                         Event::NoSuchParty => notice(ui, "no party with that code".into()),
                         Event::Declined(_) => notice(ui, "the leader declined your join request".into()),
                         Event::PartyGone(_) => notice(ui, "you are no longer in the party".into()),
-                        Event::Beacon { from, kind, .. } => notice(ui, format!("beacon from {}: {kind:?}", label(&s.friends, None, &from))),
+                        Event::Beacon { from, kind, .. } => {
+                            if let Some(n) = beacon_notice(ui.receive, &s.friends, &from, kind) {
+                                notice(ui, n);
+                            }
+                        }
                         Event::Invite { from, code, .. } => notice(ui, format!("{} invites you to a party{}", label(&s.friends, None, &from), code.map(|c| format!(" (code {c})")).unwrap_or_default())),
                         Event::Preset { party, from, index } => {
                             let st = s.parties.get(&party).and_then(|p| p.statuses.get(&from));
@@ -334,6 +359,7 @@ async fn session(
                             }
                         }
                     }
+                    Cmd::Receive(r) => ui.receive = r,
                     Cmd::Invite(friend, party) => {
                         let code = s.parties.get(&party).and_then(|p| p.code.clone());
                         out.extend(s.to_friend(&friend, &Direct::Invite { party, code, expires_s: 600 }));
@@ -361,5 +387,15 @@ mod tests {
         assert_eq!(preset_notice(&BTreeMap::new(), Some(&st), &k, 2), Some(format!("Ann #{tag}: Ready")));
         assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 0), Some(format!("#{tag}: On my way")));
         assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 999), None, "unknown index is dropped, not shown as a number");
+    }
+
+    #[test]
+    fn beacons_only_in_switched_on_categories() {
+        let k = Identity::generate().public().identity;
+        let mut r = BeaconReceive::default();
+        assert_eq!(beacon_notice(r, &BTreeMap::new(), &k, BeaconKind::Medical), None, "off by default");
+        r.toggle(BeaconKind::Medical);
+        assert_eq!(beacon_notice(r, &BTreeMap::new(), &k, BeaconKind::Medical), Some(format!("beacon from #{}: medical", codes::tag(&k))));
+        assert_eq!(beacon_notice(r, &BTreeMap::new(), &k, BeaconKind::Fuel), None);
     }
 }

@@ -210,7 +210,7 @@ impl Social {
             Vec::new()
         });
         let st = self.settings.borrow().clone();
-        let (tx, rx) = social_net::start(social_net::Config { relay, name: st.name.clone(), visible: !st.appear_offline, identity, friends, friends_path: Some(fpath) });
+        let (tx, rx) = social_net::start(social_net::Config { relay, name: st.name.clone(), visible: !st.appear_offline, identity, friends, friends_path: Some(fpath), receive: st.receive });
         *self.cmd.borrow_mut() = Some(tx);
         self.note.borrow_mut().clear();
         let w = self.weak();
@@ -223,12 +223,34 @@ impl Social {
         });
     }
 
-    fn save_and_restart(&self) {
+    fn save(&self) {
         if let Some(p) = &self.settings_path
             && let Err(e) = self.settings.borrow().save(p)
         {
             *self.note.borrow_mut() = e;
         }
+    }
+
+    /// A beacon-category switch: saved and applied without reconnecting.
+    fn receive_toggle(&self, kind: BeaconKind, text: &str) -> gtk::Button {
+        let on = self.settings.borrow().receive.wants(kind);
+        let b = button(&format!("{} {text}", if on { "■" } else { "□" }));
+        b.set_tooltip_text(Some("show beacons of this kind from friends and your party; off drops them unseen"));
+        let w = self.weak();
+        b.connect_clicked(move |_| {
+            if let Some(s) = w.upgrade() {
+                s.settings.borrow_mut().receive.toggle(kind);
+                s.save();
+                let r = s.settings.borrow().receive;
+                s.send(Cmd::Receive(r));
+                s.render();
+            }
+        });
+        b
+    }
+
+    fn save_and_restart(&self) {
+        self.save();
         self.view.borrow_mut().take();
         if self.settings.borrow().enabled {
             self.connect();
@@ -413,6 +435,12 @@ impl Social {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for (k, text) in BEACONS {
             row.append(&self.act(text, Cmd::Beacon(*k)));
+        }
+        b.append(&row);
+        b.append(&label("RECEIVE BEACONS (all off until you switch a kind on)", "section"));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        for (k, text) in BEACONS {
+            row.append(&self.receive_toggle(*k, text));
         }
         b.append(&row);
 
