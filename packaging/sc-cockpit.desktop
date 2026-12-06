@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SC Cockpit
+Comment=Second-screen cockpit dashboard
+Exec=sc-cockpit
+Icon=sc-cockpit
+Categories=Game;Utility;
+Terminal=false

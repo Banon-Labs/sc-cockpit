@@ -1,0 +1,10 @@
+#!/bin/sh
+# AppImage entry point: the app plus gtk4-layer-shell from the image, GTK 4
+# and the graphics/Wayland libraries from the system (SPEC §10).
+HERE="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if ! ldconfig -p 2>/dev/null | grep -q 'libgtk-4\.so\.1 '; then
+    echo "sc-cockpit needs GTK 4 (4.12 or newer) from your system; install your distribution's gtk4 package." >&2
+    exit 1
+fi
+exec "$HERE/usr/bin/sc-cockpit" "$@"

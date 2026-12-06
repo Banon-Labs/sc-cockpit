@@ -1,0 +1,618 @@
+//! The dashboard widgets: dark instrument tiles. Every value shown comes from the field map;
+//! anything inferred rather than verified says so on the tile.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use gtk::gdk;
+use sc_cockpit_core::buttons::Resolved;
+use sc_cockpit_core::context::{self, Context, Switcher};
+use sc_cockpit_core::fields::{Confidence, FieldMap, Value};
+use sc_cockpit_core::source::{Mode, Update};
+use sc_cockpit_core::layout::Layout;
+use sc_cockpit_core::wire::Leaf;
+
+use crate::controls::Controls;
+use crate::panel::{Panel, Shell};
+use crate::shipview::ShipView;
+use crate::social::Social;
+
+/// Tiles shown on foot; a vehicle page shows them all.
+const ON_FOOT_TILES: &[&str] = &["PLAYER", "HEALTH"];
+/// Seconds a new context must hold before the page follows it.
+const SETTLE_SECONDS: f64 = 1.5;
+
+const CSS: &str = r#"
+window, .dash { background-color: #0b0f14; color: #c9d4e0; }
+.dash { padding: 18px; }
+.header { margin-bottom: 14px; }
+.title { font-size: 15px; font-weight: 700; letter-spacing: 3px; color: #7f8ea0; }
+.badge { font-family: monospace; font-weight: 700; padding: 3px 10px; border-radius: 4px; }
+.badge.live { background-color: #123d2a; color: #5ee08f; }
+.badge.demo { background-color: #3d3012; color: #f0c14b; }
+.reason { color: #8a7a4a; font-size: 12px; }
+.rate { font-family: monospace; color: #5d6b7a; font-size: 12px; }
+.status { color: #8fa0b2; font-size: 13px; margin-bottom: 6px; }
+.section { font-size: 11px; letter-spacing: 3px; color: #6a7888; margin-top: 12px; }
+.ctl { background: #121922; border: 1px solid #1d2733; border-radius: 6px; padding: 8px 12px; min-width: 120px; }
+.btn-label { font-size: 12px; color: #c9d4e0; }
+.btn-key { font-family: monospace; font-size: 11px; color: #6a7888; }
+.warn { color: #f08a4b; font-size: 12px; }
+.panel { margin-top: 6px; }
+.hdr-btn { background: #121922; border: 1px solid #1d2733; border-radius: 4px; padding: 2px 10px; min-height: 0; font-size: 11px; letter-spacing: 1px; color: #8fa0b2; }
+.ctl.locked { opacity: 0.45; }
+.hdr-btn.unlocked { background: #3d2412; color: #f0a04b; border-color: #6a3d1a; }
+.tile { background-color: #121922; border: 1px solid #1d2733; border-radius: 6px; padding: 12px 14px; min-width: 170px; }
+.tile-title { font-size: 11px; letter-spacing: 2px; color: #6a7888; }
+.tile-value { font-family: monospace; font-size: 22px; font-weight: 700; color: #dfe8f2; }
+.tile-note { font-size: 11px; color: #5d6b7a; }
+.tile.on .tile-value { color: #5ee08f; }
+.tile.off .tile-value { color: #6a7888; }
+.tile.alert .tile-value { color: #f08a4b; }
+.tile.demo { border-style: dashed; border-color: #3d3012; }
+.tile.demo .tile-value, .tile.demo.on .tile-value, .tile.demo.alert .tile-value { color: #4a4636; }
+.tile.demo .tile-note { color: #8a7a4a; }
+.tab { background: transparent; border: 1px solid #1d2733; border-radius: 4px; padding: 2px 12px; min-height: 0; font-size: 11px; letter-spacing: 2px; color: #6a7888; }
+.tab.shown { background: #1a2633; color: #dfe8f2; border-color: #2c3d50; }
+.tab.peek { border-color: #8a7a4a; color: #f0c14b; }
+.peek-note { color: #b8a060; font-size: 12px; }
+"#;
+
+pub fn load_css() {
+    let p = gtk::CssProvider::new();
+    p.load_from_string(CSS);
+    if let Some(d) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&d, &p, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    On,
+    Off,
+    Alert,
+    Plain,
+}
+
+struct Shown {
+    value: String,
+    note: String,
+    tone: Tone,
+}
+
+type Leaves = BTreeMap<String, Leaf>;
+
+fn text(m: &FieldMap, f: &Leaves, n: &str) -> String {
+    match m.get(f, n) {
+        Some(Value::Text(t)) => t,
+        _ => String::new(),
+    }
+}
+fn flag(m: &FieldMap, f: &Leaves, n: &str) -> Option<bool> {
+    match m.get(f, n) {
+        Some(Value::Bool(b)) => Some(b),
+        _ => None,
+    }
+}
+fn count(m: &FieldMap, f: &Leaves, n: &str) -> Option<u64> {
+    match m.get(f, n) {
+        Some(Value::Count(c)) => Some(c),
+        _ => None,
+    }
+}
+fn float(m: &FieldMap, f: &Leaves, n: &str) -> Option<f32> {
+    match m.get(f, n) {
+        Some(Value::Float(v)) => Some(v),
+        _ => None,
+    }
+}
+fn observed_note(m: &FieldMap, names: &[&str]) -> &'static str {
+    let weak = names.iter().any(|n| m.fields.get(*n).is_some_and(|d| d.confidence == Confidence::Observed));
+    if weak { "meaning not yet confirmed" } else { "" }
+}
+fn onoff(b: Option<bool>, on: &str, off: &str) -> (String, Tone) {
+    match b {
+        Some(true) => (on.into(), Tone::On),
+        Some(false) => (off.into(), Tone::Off),
+        None => ("?".into(), Tone::Alert),
+    }
+}
+
+type Render = fn(&FieldMap, &Leaves, bool) -> Shown;
+
+/// (title, render). `bool` = a vehicle is present in the frame.
+const TILES: &[(&str, Render)] = &[
+    ("SHIP", |m, f, _| {
+        let class = text(m, f, "vehicle_class");
+        let seat = text(m, f, "seat_name");
+        if class.is_empty() {
+            Shown { value: "—".into(), note: "no vehicle".into(), tone: Tone::Off }
+        } else {
+            Shown { value: class, note: seat, tone: Tone::Plain }
+        }
+    }),
+    ("SPEED", |m, f, v| {
+        let Some(sp) = float(m, f, "speed_mps").filter(|_| v) else {
+            return Shown { value: "—".into(), note: String::new(), tone: Tone::Off };
+        };
+        let vs = float(m, f, "vertical_speed_mps").map(|x| format!("vertical {x:+.0} m/s")).unwrap_or_default();
+        Shown { value: format!("{sp:.0} m/s"), note: vs, tone: Tone::Plain }
+    }),
+    ("ALTITUDE", |m, f, v| {
+        let Some(alt) = float(m, f, "altitude_m").filter(|_| v) else {
+            return Shown { value: "—".into(), note: String::new(), tone: Tone::Off };
+        };
+        let g = float(m, f, "g_load").map(|g| format!("{g:.1} g")).unwrap_or_default();
+        let tone = if float(m, f, "g_load").is_some_and(|g| g > 6.0) { Tone::Alert } else { Tone::Plain };
+        Shown { value: format!("{alt:.0} m"), note: g, tone }
+    }),
+    ("LIGHTS", |m, f, v| {
+        if !v {
+            return Shown { value: "—".into(), note: String::new(), tone: Tone::Off };
+        }
+        let (value, tone) = onoff(flag(m, f, "lights_on"), "ON", "OFF");
+        Shown { value, note: String::new(), tone }
+    }),
+    ("WEAPONS POWER", |m, f, v| {
+        if !v {
+            return Shown { value: "—".into(), note: String::new(), tone: Tone::Off };
+        }
+        let (value, tone) = onoff(flag(m, f, "weapons_powered"), "ON", "OFF");
+        Shown { value, note: String::new(), tone }
+    }),
+    ("SHIELDS", |m, f, v| {
+        if !v {
+            return Shown { value: "—".into(), note: String::new(), tone: Tone::Off };
+        }
+        let both = match (flag(m, f, "shield_power_a"), flag(m, f, "shield_power_b")) {
+            (Some(a), Some(b)) => Some(a && b),
+            _ => None,
+        };
+        let (value, tone) = onoff(both, "UP", "DOWN");
+        Shown { value, note: observed_note(m, &["shield_power_a", "shield_power_b"]).into(), tone }
+    }),
+    ("COUPLED", |m, f, v| {
+        if !v {
+            return Shown { value: "—".into(), note: String::new(), tone: Tone::Off };
+        }
+        let (value, tone) = onoff(flag(m, f, "coupled_active"), "COUPLED", "DECOUPLED");
+        Shown { value, note: String::new(), tone }
+    }),
+    ("MASTER MODE", |m, f, v| {
+        if !v {
+            return Shown { value: "—".into(), note: String::new(), tone: Tone::Off };
+        }
+        let (value, tone) = match count(m, f, "master_mode_indicator") {
+            Some(1) => ("NAV".to_owned(), Tone::Plain),
+            Some(2) => ("SCM".to_owned(), Tone::Plain),
+            Some(n) => (format!("? ({n})"), Tone::Alert),
+            None => ("?".to_owned(), Tone::Alert),
+        };
+        Shown { value, note: "NAV/SCM inferred, not read off the HUD".into(), tone }
+    }),
+    ("HEALTH", |m, f, _| {
+        let (cur, max) = (float(m, f, "health_current"), float(m, f, "health_max"));
+        let value = match (cur, max) {
+            (Some(c), Some(mx)) if mx > 0.0 => format!("{:.0}%", 100.0 * c / mx),
+            _ => "?".into(),
+        };
+        let tone = match (cur, max) {
+            (Some(c), Some(mx)) if mx > 0.0 && c / mx < 0.35 => Tone::Alert,
+            _ => Tone::Plain,
+        };
+        Shown { value, note: observed_note(m, &["health_current", "health_max"]).into(), tone }
+    }),
+    ("PLAYER", |m, f, _| {
+        let value = match count(m, f, "seated_state") {
+            Some(1) => "ON FOOT".to_owned(),
+            Some(3) => "SEATED".to_owned(),
+            Some(0) | None => "—".to_owned(),
+            Some(n) => format!("? ({n})"),
+        };
+        Shown { value, note: String::new(), tone: Tone::Plain }
+    }),
+];
+
+struct Tile {
+    title: &'static str,
+    frame: gtk::Box,
+    value: gtk::Label,
+    note: gtk::Label,
+}
+
+pub struct Dashboard {
+    root: gtk::Box,
+    badge: gtk::Label,
+    reason: gtk::Label,
+    rate: gtk::Label,
+    status: gtk::Label,
+    tabs: Vec<(Context, gtk::Button)>,
+    peek_note: gtk::Label,
+    tiles: Vec<Tile>,
+    map: FieldMap,
+    panels: Vec<Rc<Panel>>,
+    ship_panel: Rc<Panel>,
+    ship: Rc<ShipView>,
+    controls: Rc<Controls>,
+    social: Rc<Social>,
+    social_tab: gtk::Button,
+    social_panel: Rc<Panel>,
+    social_page: gtk::ScrolledWindow,
+    social_open: Cell<bool>,
+    switcher: RefCell<Option<Switcher>>,
+    started: Instant,
+    shown: Cell<Option<Context>>,
+    /// Frames are from the game, so the context is real.
+    live_known: Cell<bool>,
+    /// The game is running; then demo data is never shown.
+    game_running: Cell<bool>,
+    /// Last data source logged ("live", "demo", "no telemetry").
+    logged_mode: Cell<&'static str>,
+    arrivals: RefCell<VecDeque<Instant>>,
+}
+
+fn label(text: &str, class: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.add_css_class(class);
+    l.set_xalign(0.0);
+    l
+}
+
+impl Dashboard {
+    pub fn new(shell: Rc<Shell>, map: FieldMap, placement_note: Option<String>, buttons: Result<Vec<Resolved>, String>, social: Rc<Social>) -> Rc<Self> {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        root.add_css_class("dash");
+
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        header.add_css_class("header");
+        header.append(&label("COCKPIT", "title"));
+        let badge = label("DEMO", "badge");
+        badge.add_css_class("demo");
+        header.append(&badge);
+        let mut tabs = Vec::new();
+        for c in Context::ALL {
+            let b = gtk::Button::with_label(c.title());
+            b.add_css_class("tab");
+            b.set_focus_on_click(false);
+            header.append(&b);
+            tabs.push((c, b));
+        }
+        let social_tab = gtk::Button::with_label("SOCIAL");
+        social_tab.add_css_class("tab");
+        social_tab.set_focus_on_click(false);
+        social_tab.set_tooltip_text(Some("friends, party, beacons; the page switches back when your context changes"));
+        header.append(&social_tab);
+        let reason = label("starting", "reason");
+        reason.set_hexpand(true);
+        reason.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        header.append(&reason);
+        let rate = label("", "rate");
+        header.append(&rate);
+        let reset = gtk::Button::with_label("RESET LAYOUT");
+        reset.add_css_class("hdr-btn");
+        reset.set_focus_on_click(false);
+        reset.set_tooltip_text(Some("dock all panels and restore the default layout and buttons"));
+        header.append(&reset);
+        // The dashboard takes no keyboard, so a click is the only way to close it.
+        let quit = gtk::Button::with_label("QUIT");
+        quit.add_css_class("hdr-btn");
+        quit.set_focus_on_click(false);
+        quit.set_tooltip_text(Some("close the dashboard"));
+        quit.connect_clicked(|b| {
+            if let Some(app) = b.root().and_downcast::<gtk::Window>().and_then(|w| w.application()) {
+                app.quit();
+            }
+        });
+        header.append(&quit);
+        root.append(&header);
+        let status = label("looking for the game", "status");
+        status.set_wrap(true);
+        root.append(&status);
+        let peek_note = label("", "peek-note");
+        peek_note.set_visible(false);
+        root.append(&peek_note);
+        if let Some(n) = placement_note {
+            let w = label(&n, "warn");
+            w.set_wrap(true);
+            w.set_max_width_chars(90);
+            root.append(&w);
+        }
+
+        let flow = gtk::FlowBox::new();
+        flow.set_selection_mode(gtk::SelectionMode::None);
+        flow.set_column_spacing(10);
+        flow.set_row_spacing(10);
+        flow.set_max_children_per_line(4);
+        flow.set_homogeneous(true);
+        let mut tiles = Vec::new();
+        for (title, _) in TILES {
+            let frame = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            frame.add_css_class("tile");
+            frame.append(&label(title, "tile-title"));
+            let value = label("—", "tile-value");
+            frame.append(&value);
+            let note = label("", "tile-note");
+            note.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            frame.append(&note);
+            flow.insert(&frame, -1);
+            tiles.push(Tile { title, frame, value, note });
+        }
+        let status_panel = Panel::new(shell.clone(), "status", "STATUS", &flow, None);
+        root.append(status_panel.slot());
+
+        let ship = ShipView::new();
+        let ship_panel = Panel::new(shell.clone(), "ship", "SHIP VIEW", &ship.root, None);
+        root.append(ship_panel.slot());
+
+        let controls = Controls::new(shell.clone(), buttons);
+        let controls_panel = Panel::new(shell.clone(), "controls", "CONTROLS", &controls.body, Some(controls.header.upcast_ref()));
+        root.append(controls_panel.slot());
+
+        let social_panel = Panel::new(shell.clone(), "social", "SOCIAL", &social.small, None);
+        root.append(social_panel.slot());
+        let social_page = gtk::ScrolledWindow::new();
+        social_page.set_child(Some(&social.page));
+        social_page.set_vexpand(true);
+        social_page.set_min_content_height(420);
+        social_page.set_hscrollbar_policy(gtk::PolicyType::Never);
+        social_page.set_visible(false);
+        root.append(&social_page);
+
+        let panels = vec![status_panel, ship_panel.clone(), controls_panel, social_panel.clone()];
+        let d = Rc::new(Self {
+            root,
+            badge,
+            reason,
+            rate,
+            status,
+            tabs,
+            peek_note,
+            tiles,
+            map,
+            panels,
+            ship_panel,
+            ship,
+            controls,
+            social,
+            social_tab,
+            social_panel,
+            social_page,
+            social_open: Cell::new(false),
+            switcher: RefCell::new(None),
+            started: Instant::now(),
+            shown: Cell::new(None),
+            live_known: Cell::new(false),
+            game_running: Cell::new(false),
+            logged_mode: Cell::new(""),
+            arrivals: Default::default(),
+        });
+        for (c, b) in &d.tabs {
+            let w = Rc::downgrade(&d);
+            let c = *c;
+            b.connect_clicked(move |_| {
+                let Some(d) = w.upgrade() else { return };
+                d.social_open.set(false);
+                let (shown, auto, peeking) = {
+                    let mut guard = d.switcher.borrow_mut();
+                    let sw = guard.get_or_insert_with(|| Switcher::new(c, SETTLE_SECONDS));
+                    sw.peek(c);
+                    (sw.shown(), sw.auto(), sw.peeking())
+                };
+                d.apply_page(shown, auto, peeking);
+            });
+        }
+        let w = Rc::downgrade(&d);
+        d.social_tab.connect_clicked(move |_| {
+            let Some(d) = w.upgrade() else { return };
+            d.social_open.set(true);
+            d.refresh();
+        });
+        let w = Rc::downgrade(&d);
+        reset.connect_clicked(move |_| {
+            let Some(d) = w.upgrade() else { return };
+            d.controls.lock.lock();
+            for p in &d.panels {
+                p.dock();
+            }
+            *shell.layout.borrow_mut() = Layout::default();
+            shell.save();
+            if let Some(sw) = d.switcher.borrow().as_ref() {
+                d.shown.set(None);
+                d.apply_page(sw.shown(), sw.auto(), sw.peeking());
+            }
+        });
+        d.apply_page(Context::Vehicle, Context::Vehicle, false);
+        d
+    }
+
+    pub fn root(&self) -> &gtk::Box {
+        &self.root
+    }
+
+    /// Pop panels back out where they were last time.
+    pub fn restore_layout(&self) {
+        for p in &self.panels {
+            p.restore();
+        }
+    }
+
+    pub fn show_status(&self, line: &str, game_running: bool) {
+        self.status.set_text(line);
+        self.game_running.set(game_running);
+    }
+
+    fn refresh(&self) {
+        let st = self.switcher.borrow().as_ref().map(|s| (s.shown(), s.auto(), s.peeking()));
+        let (shown, auto, peeking) = st.unwrap_or((Context::Vehicle, Context::Vehicle, false));
+        self.apply_page(shown, auto, peeking);
+    }
+
+    fn apply_page(&self, shown: Context, auto: Context, peeking: bool) {
+        let social = self.social_open.get();
+        self.social_tab.remove_css_class("peek");
+        if social {
+            self.social_tab.add_css_class("peek");
+        }
+        self.social_page.set_visible(social);
+        self.social_panel.set_shown(!social);
+        for (c, b) in &self.tabs {
+            for cls in ["shown", "peek"] {
+                b.remove_css_class(cls);
+            }
+            if social {
+                continue;
+            }
+            if *c == shown {
+                b.add_css_class(if peeking { "peek" } else { "shown" });
+            }
+            let tip = if *c == auto { "the page for where you are now" } else { "click to peek; the page switches back when your context changes" };
+            b.set_tooltip_text(Some(tip));
+        }
+        self.peek_note.set_visible(peeking && !social);
+        if peeking {
+            self.peek_note.set_text(&format!("peeking at {} (you are {}); the page follows you again when you {}", shown.title(), auto.title().to_lowercase(), if auto == Context::OnFoot { "sit down" } else { "get up" }));
+        }
+        for t in &self.tiles {
+            let on = shown == Context::Vehicle || ON_FOOT_TILES.contains(&t.title);
+            if let Some(child) = t.frame.parent() {
+                child.set_visible(on);
+            }
+        }
+        self.ship_panel.set_shown(shown == Context::Vehicle && !social);
+        for p in &self.panels {
+            if p.name == "status" || p.name == "controls" {
+                p.set_shown(!social);
+            }
+        }
+        self.controls.set_page(shown, self.live_known.get().then_some(auto));
+        if self.shown.replace(Some(shown)) != Some(shown) {
+            eprintln!("page: {}{}", shown.key(), if peeking { " (peek)" } else { "" });
+        }
+    }
+
+    /// The game runs without telemetry: blank tiles, no demo motion, and the
+    /// page stays where the user put it (no fake context changes).
+    fn show_no_data(&self) {
+        if self.live_known.replace(false) {
+            self.shown.set(None);
+        }
+        if self.shown.get().is_none() {
+            self.refresh();
+        }
+        for tile in &self.tiles {
+            tile.value.set_text("—");
+            tile.note.set_text("no telemetry this session");
+            tile.frame.add_css_class("demo");
+            for c in ["on", "off", "alert"] {
+                tile.frame.remove_css_class(c);
+            }
+        }
+        self.ship.no_data("no telemetry this session");
+    }
+
+    pub fn show(&self, u: &Update) {
+        let now = Instant::now();
+        {
+            let mut a = self.arrivals.borrow_mut();
+            a.push_back(now);
+            while a.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(2)) {
+                a.pop_front();
+            }
+            self.rate.set_text(&format!("{:.0} frames/s", a.len() as f64 / 2.0));
+        }
+        let mode = match &u.mode {
+            Mode::Live => "live",
+            Mode::Demo { .. } if self.game_running.get() => "no telemetry",
+            Mode::Demo { .. } => "demo",
+        };
+        if self.logged_mode.replace(mode) != mode {
+            eprintln!("data: {mode}");
+        }
+        match &u.mode {
+            Mode::Live => {
+                self.badge.set_text("LIVE");
+                self.badge.remove_css_class("demo");
+                self.badge.add_css_class("live");
+                self.reason.set_text("");
+            }
+            Mode::Demo { .. } if self.game_running.get() => {
+                self.badge.set_text("NO TELEMETRY");
+                self.badge.remove_css_class("live");
+                self.badge.add_css_class("demo");
+                self.reason.set_text("the game is running without telemetry, so there is nothing to show; buttons still work");
+                self.show_no_data();
+                return;
+            }
+            Mode::Demo { reason } => {
+                self.badge.set_text("DEMO");
+                self.badge.remove_css_class("live");
+                self.badge.add_css_class("demo");
+                self.reason.set_text(&format!("demo data, not the game — {reason}"));
+            }
+        }
+        let live = matches!(u.mode, Mode::Live);
+        if self.live_known.replace(live) != live {
+            self.shown.set(None); // re-apply the page with the new knowledge
+        }
+        let ctx = context::from_frame(&self.map, &u.frame.leaves);
+        let t = self.started.elapsed().as_secs_f64();
+        let auto_before = self.switcher.borrow().as_ref().map(|s| s.auto());
+        let page = {
+            let mut sw = self.switcher.borrow_mut();
+            let changed = match (sw.as_mut(), ctx) {
+                (Some(s), c) => s.update(c, t),
+                // The first known context is taken at once.
+                (None, Some(c)) => {
+                    *sw = Some(Switcher::new(c, SETTLE_SECONDS));
+                    true
+                }
+                (None, None) => false,
+            };
+            sw.as_ref().filter(|_| changed || self.shown.get().is_none()).map(|s| (s.shown(), s.auto(), s.peeking()))
+        };
+        let auto_now = self.switcher.borrow().as_ref().map(|s| s.auto());
+        if auto_now != auto_before && self.social_open.get() {
+            // The SOCIAL page is a peek: a context change ends it.
+            self.social_open.set(false);
+            self.refresh();
+        } else if let Some((shown, auto, peeking)) = page {
+            self.apply_page(shown, auto, peeking);
+        }
+        let vehicle = !text(&self.map, &u.frame.leaves, "vehicle_name").is_empty();
+        self.ship.show(&self.map, u, vehicle);
+        if matches!(u.mode, Mode::Live) {
+            let f = &u.frame.leaves;
+            let ship = text(&self.map, f, "vehicle_class");
+            self.social.status(sc_cockpit_social::payload::MemberStatus {
+                ship: (vehicle && !ship.is_empty()).then_some(ship),
+                shields: if vehicle { flag(&self.map, f, "shield_power_a").zip(flag(&self.map, f, "shield_power_b")).map(|(a, b)| a && b) } else { None },
+                flight_mode: if vehicle { flag(&self.map, f, "coupled_active").map(|c| if c { "coupled".into() } else { "decoupled".into() }) } else { None },
+                ..Default::default()
+            });
+        }
+        for (tile, (_, render)) in self.tiles.iter().zip(TILES) {
+            let s = render(&self.map, &u.frame.leaves, vehicle);
+            tile.value.set_text(&s.value);
+            // Demo values must never pass for the game's.
+            if live {
+                tile.note.set_text(&s.note);
+                tile.frame.remove_css_class("demo");
+            } else {
+                tile.note.set_text("demo data, not the game");
+                tile.frame.add_css_class("demo");
+            }
+            for c in ["on", "off", "alert"] {
+                tile.frame.remove_css_class(c);
+            }
+            match s.tone {
+                Tone::On => tile.frame.add_css_class("on"),
+                Tone::Off => tile.frame.add_css_class("off"),
+                Tone::Alert => tile.frame.add_css_class("alert"),
+                Tone::Plain => {}
+            }
+        }
+    }
+}

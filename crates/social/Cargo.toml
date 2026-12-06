@@ -1,0 +1,18 @@
+[package]
+name = "sc-cockpit-social"
+version = "0.1.0"
+description = "Social side of the cockpit dashboard: identity, codes, end-to-end sealing and relay messages"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chacha20poly1305 = "0.11.0"
+ed25519-dalek = "3.0.0"
+getrandom = "0.4.3"
+hkdf = "0.13.0"
+postcard = { version = "1.2.0", features = ["use-std"] }
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }

@@ -1,0 +1,21 @@
+[package]
+name = "sc-cockpit-relay"
+version = "0.1.0"
+description = "Relay server for the cockpit dashboard's parties and friends; memory only, forwards sealed messages"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+futures-util = "0.3.34"
+getrandom = "0.4.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+sc-cockpit-social = { path = "../social" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-tungstenite = "0.30.0"
+
+[dev-dependencies]
+postcard = "1.2.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }

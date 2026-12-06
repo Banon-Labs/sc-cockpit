@@ -1,0 +1,127 @@
+40 frames in 3.0s (13.3/s), 39 distinct
+last frame 475 bytes:
+3: message (223 bytes)
+3.2: message (220 bytes)
+3.2.1: string 'DRAK_Clipper_<id>'
+3.2.2: string 'DRAK_Clipper'
+3.2.4: varint 1
+3.2.7: message (20 bytes)
+3.2.7.1: varint 1
+3.2.7.2: varint 4
+3.2.7.3: varint 1
+3.2.7.4: varint 1
+3.2.7.5: varint 2
+3.2.7.6: varint 2
+3.2.7.7: varint 1
+3.2.7.8: varint 1
+3.2.7.9: varint 1
+3.2.7.10: varint 1
+3.2.8: message (134 bytes)
+3.2.8.1: message (6 bytes)
+3.2.8.1.1: varint 1
+3.2.8.1.2: varint 3
+3.2.8.1.3: varint 3
+3.2.8.2: message (73 bytes)
+3.2.8.2.1: message (4 bytes)
+3.2.8.2.1.1: varint 1
+3.2.8.2.1.2: varint 1
+3.2.8.2.2: message (4 bytes)
+3.2.8.2.2.1: varint 1
+3.2.8.2.2.2: varint 1
+3.2.8.2.3: message (4 bytes)
+3.2.8.2.3.1: varint 1
+3.2.8.2.3.2: varint 1
+3.2.8.2.4: message (4 bytes)
+3.2.8.2.4.1: varint 1
+3.2.8.2.4.2: varint 1
+3.2.8.2.5: string ''
+3.2.8.2.6: varint 1
+3.2.8.2.7: message (4 bytes)
+3.2.8.2.7.1: varint 1
+3.2.8.2.7.2: varint 1
+3.2.8.2.8: message (2 bytes)
+3.2.8.2.8.1: varint 1
+3.2.8.2.9: message (2 bytes)
+3.2.8.2.9.1: varint 1
+3.2.8.2.10: message (4 bytes)
+3.2.8.2.10.1: varint 1
+3.2.8.2.10.2: varint 1
+3.2.8.2.11: message (4 bytes)
+3.2.8.2.11.1: varint 1
+3.2.8.2.11.2: varint 1
+3.2.8.2.15: varint 1
+3.2.8.2.16: message (4 bytes)
+3.2.8.2.16.1: varint 1
+3.2.8.2.16.2: varint 1
+3.2.8.2.17: varint 1
+3.2.8.2.18: message (4 bytes)
+3.2.8.2.18.1: varint 1
+3.2.8.2.18.2: varint 1
+3.2.8.3: message (49 bytes)
+3.2.8.3.1: fixed32 f=2.41669e-07 u=880918189
+3.2.8.3.2: fixed32 f=0.979728 u=1065013111
+3.2.8.3.4: message (5 bytes)
+3.2.8.3.4.2: fixed32 f=7.30056 u=1089052199
+3.2.8.3.5: message (5 bytes)
+3.2.8.3.5.3: fixed32 f=1 u=1065353216
+3.2.8.3.6: fixed32 f=1495.5 u=1153101824
+3.2.8.3.7: fixed32 f=6.92718 u=1088269177
+3.2.8.3.8: fixed32 f=2.41669e-07 u=880918188
+3.2.8.3.9: fixed32 f=1.19999 u=1067030865
+3.2.8.3.10: fixed32 f=309.94 u=1134229588
+3.2.9: message (16 bytes)
+3.2.9.1: varint 1
+3.2.9.2: varint 1
+3.2.9.3: varint 1
+3.2.9.4: varint 1
+3.2.9.5: varint 1
+3.2.9.7: varint 1
+3.2.9.8: varint 1
+3.2.9.9: varint 1
+4: message (110 bytes)
+4.1: message (2 bytes)
+4.1.8: varint 1
+4.4: message (45 bytes)
+4.4.1: string 'GATS_BallisticGatling_S3_<id>'
+4.4.2: varint 1
+4.4.3: varint 1
+4.4.4: varint 1
+4.4: message (45 bytes)
+4.4.1: string 'GATS_BallisticGatling_S3_<id>'
+4.4.2: varint 1
+4.4.3: varint 1
+4.4.4: varint 1
+4.5: message (4 bytes)
+4.5.1: varint 1
+4.5.2: varint 48
+4.5: message (4 bytes)
+4.5.1: varint 2
+4.5.2: varint 5
+6: message (134 bytes)
+6.1: message (75 bytes)
+6.1.1: message (10 bytes)
+6.1.1.1: fixed32 f=100 u=1120403456
+6.1.1.2: fixed32 f=100 u=1120403456
+6.1.2: message (10 bytes)
+6.1.2.1: fixed32 f=1 u=1065353216
+6.1.2.2: fixed32 f=1 u=1065353216
+6.1.3: message (10 bytes)
+6.1.3.1: fixed32 f=100 u=1120403456
+6.1.3.2: fixed32 f=100 u=1120403456
+6.1.4: message (10 bytes)
+6.1.4.1: fixed32 f=100 u=1120403456
+6.1.4.2: fixed32 f=100 u=1120403456
+6.1.5: message (10 bytes)
+6.1.5.1: fixed32 f=36.5 u=1108475904
+6.1.5.2: fixed32 f=100 u=1120403456
+6.1.7: fixed32 f=59.0015 u=1114374545
+6.1.8: fixed32 f=1.00034 u=1065356082
+6.1.9: fixed32 f=1 u=1065353216
+6.2: message (46 bytes)
+6.2.1: varint 3
+6.2.2: varint 1
+6.2.3: string 'DRAK_Clipper_Pilot_Seat_<id>'
+6.2.4: varint <balance>
+6.3: message (7 bytes)
+6.3.1: fixed32 f=21 u=1101529085
+6.3.3: varint 1

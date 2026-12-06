@@ -1,0 +1,87 @@
+# Button catalogue: one game action each (SPEC §6, §7). Action names and
+# default keys are from the game's own defaultProfile.xml (Data.p4k), see
+# SOURCES.md, "Keybinds". Labels are this project's own. A button is offered
+# on the pages for the contexts its action's actionmaps are live in
+# (crate::context) and shown there by default.
+
+[[button]]
+label = "Lights"
+action = "v_lights"
+
+[[button]]
+label = "Coupled / decoupled"
+action = "v_ifcs_vector_decoupling_toggle"
+
+[[button]]
+label = "Master mode"
+action = "v_master_mode_cycle"
+
+[[button]]
+label = "Ship power"
+action = "v_power_toggle"
+
+[[button]]
+label = "Thruster power"
+action = "v_power_toggle_thrusters"
+
+[[button]]
+label = "Shield power"
+action = "v_power_toggle_shields"
+
+[[button]]
+label = "Weapon power"
+action = "v_power_toggle_weapons"
+
+[[button]]
+label = "Landing gear"
+action = "v_toggle_landing_system"
+
+[[button]]
+label = "VTOL"
+action = "v_vtol_toggle"
+
+[[button]]
+label = "Flight ready"
+action = "v_flightready"
+
+[[button]]
+label = "Gimbals"
+action = "v_weapon_gimbals_state_toggle"
+
+[[button]]
+label = "Doors"
+action = "v_toggle_all_doors"
+
+[[button]]
+label = "Door locks"
+action = "v_toggle_all_doorlocks"
+
+# On foot (actionmap "player").
+
+[[button]]
+label = "Flashlight"
+action = "toggle_flashlight"
+
+[[button]]
+label = "Helmet on / off"
+action = "toggleEquipHelmet"
+
+[[button]]
+label = "Wipe visor"
+action = "visor_wipe"
+
+[[button]]
+label = "Holster"
+action = "holster"
+
+[[button]]
+label = "Third person"
+action = "thirdperson"
+
+[[button]]
+label = "mobiGlas"
+action = "mobiglas"
+
+[[button]]
+label = "Star map"
+action = "v_starmap"

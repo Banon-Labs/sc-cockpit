@@ -1,0 +1,122 @@
+# Built-in telemetry field map. Names are this project's own.
+# Every row comes from SOURCES.md, "Telemetry stream: message layout", which
+# cites the capture. "verified" = tied to a change in a capture; "observed" =
+# seen in captures, meaning from value or community naming only.
+# New mappings come from in-game captures (research/watch2942.py), never from
+# data extracted from the game executable.
+
+[fields.vehicle_name]
+path = "3.2.1"
+kind = "text"
+confidence = "verified"
+note = "entity name, e.g. DRAK_Clipper_<id>"
+
+[fields.vehicle_class]
+path = "3.2.2"
+kind = "text"
+confidence = "verified"
+
+[fields.lights_on]
+path = "3.2.5"
+kind = "bool"
+confidence = "verified"
+note = "toggled twice, captures/run1.log 222.9-229.3 s"
+
+[fields.weapons_annunciator]
+path = "3.2.7.2"
+kind = "count"
+confidence = "verified"
+note = "4 with weapons power, 2 without, 6 briefly while it returns"
+
+[fields.shields_annunciator]
+path = "3.2.7.4"
+kind = "count"
+confidence = "observed"
+note = "steps 1 -> 2 -> 4 -> 1 around a shield power cycle"
+
+[fields.master_mode_indicator]
+path = "3.2.7.6"
+kind = "count"
+confidence = "verified"
+note = "flips 2 <-> 1 with v_master_mode_cycle; 1 = shields-off mode (inferred NAV)"
+
+[fields.coupled_enabled]
+path = "3.2.8.2.1.1"
+kind = "bool"
+confidence = "verified"
+
+[fields.coupled_active]
+path = "3.2.8.2.1.2"
+kind = "bool"
+confidence = "verified"
+
+[fields.weapons_powered]
+path = "3.2.9.3"
+kind = "bool"
+confidence = "verified"
+
+[fields.shield_power_a]
+path = "3.2.9.8"
+kind = "bool"
+confidence = "observed"
+note = "goes off with 3.2.9.9 on a shield power cycle; split between the two unknown"
+
+[fields.shield_power_b]
+path = "3.2.9.9"
+kind = "bool"
+confidence = "observed"
+
+[fields.health_current]
+path = "6.1.1.1"
+kind = "float"
+confidence = "observed"
+note = "100/100 in every capture; never tied to a change"
+
+[fields.health_max]
+path = "6.1.1.2"
+kind = "float"
+confidence = "observed"
+
+[fields.seated_state]
+path = "6.2.1"
+kind = "count"
+confidence = "verified"
+note = "1 on foot -> 3 seated; meaning of other values unknown"
+
+[fields.seat_name]
+path = "6.2.3"
+kind = "text"
+confidence = "verified"
+
+# Flight data, mapped from research/captures/flight1.log (scripted Clipper
+# flight) by an agent that had not seen the schema; see SOURCES.md.
+
+[fields.speed_mps]
+path = "3.2.8.3.1"
+kind = "float"
+confidence = "observed"
+note = "m/s; ~1.5 at rest, ~180 cruising; never below |vertical speed|, so likely total speed, not forward-only"
+
+[fields.vertical_speed_mps]
+path = "3.2.8.3.8"
+kind = "float"
+confidence = "observed"
+note = "m/s, + = climbing; matches the rate of change of altitude_m (r = 0.9985)"
+
+[fields.heading_deg]
+path = "3.2.8.3.10"
+kind = "float"
+confidence = "observed"
+note = "degrees 0-360, wraps; rose during the step labelled yaw left, so its turn direction is unconfirmed"
+
+[fields.altitude_m]
+path = "3.2.8.3.6"
+kind = "float"
+confidence = "observed"
+note = "metres; 1620 parked, 4558 peak; datum unknown (3.2.8.3.7 stays within 4 m of it)"
+
+[fields.g_load]
+path = "3.2.8.3.4.1"
+kind = "float"
+confidence = "observed"
+note = "~1.00 at rest, up to 8.5 while manoeuvring; read as g"

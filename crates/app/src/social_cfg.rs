@@ -1,0 +1,137 @@
+//! Social settings and the local friends list (SPEC §8). Social is off until
+//! the user turns it on; nothing goes to a relay before that.
+//!
+//! - `$XDG_CONFIG_HOME/sc-cockpit/social.toml`: switches and display name.
+//! - `$XDG_DATA_HOME/sc-cockpit/friends.toml`: the friends list (mode 0600).
+//! - `$XDG_DATA_HOME/sc-cockpit/identity`: the install seed (see the social crate).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sc_cockpit_social::client::Friend;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SocialSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub name: String,
+    /// `ws://` or `wss://` address of the relay. Empty until a host exists.
+    #[serde(default)]
+    pub relay: String,
+    #[serde(default)]
+    pub hide_location: bool,
+    #[serde(default)]
+    pub hide_server: bool,
+    #[serde(default)]
+    pub appear_offline: bool,
+}
+
+pub fn data_home() -> Option<PathBuf> {
+    match std::env::var_os("XDG_DATA_HOME") {
+        Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
+        _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")),
+    }
+}
+
+impl SocialSettings {
+    pub fn path(config_home: &Path) -> PathBuf {
+        config_home.join("sc-cockpit").join("social.toml")
+    }
+
+    pub fn load(path: &Path) -> Result<SocialSettings, String> {
+        match std::fs::read_to_string(path) {
+            Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SocialSettings::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        let text = toml::to_string(self).map_err(|e| e.to_string())?;
+        sc_cockpit_core::fsutil::write_atomic(path, &text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct FriendsFile {
+    #[serde(default, rename = "friend")]
+    friends: Vec<StoredFriend>,
+}
+
+/// Keys as hex so the file stays readable.
+#[derive(Serialize, Deserialize)]
+struct StoredFriend {
+    name: String,
+    identity: String,
+    sealing: String,
+}
+
+fn hex(b: &[u8; 32]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+pub fn friends_path(data_home: &Path) -> PathBuf {
+    data_home.join("sc-cockpit").join("friends.toml")
+}
+
+pub fn load_friends(path: &Path) -> Result<Vec<Friend>, String> {
+    let f: FriendsFile = match std::fs::read_to_string(path) {
+        Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => FriendsFile::default(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    Ok(f.friends
+        .into_iter()
+        .filter_map(|s| Some(Friend { name: s.name, public: sc_cockpit_social::identity::Public { identity: unhex(&s.identity)?, sealing: unhex(&s.sealing)? } }))
+        .collect())
+}
+
+pub fn save_friends(path: &Path, friends: &[Friend]) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let file = FriendsFile { friends: friends.iter().map(|f| StoredFriend { name: f.name.clone(), identity: hex(&f.public.identity), sealing: hex(&f.public.sealing) }).collect() };
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let text = toml::to_string(&file).map_err(|e| e.to_string())?;
+    sc_cockpit_core::fsutil::write_atomic(path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_cockpit_social::identity::Identity;
+
+    #[test]
+    fn settings_and_friends_round_trip() {
+        let dir = std::env::temp_dir().join(format!("sc-cockpit-social-cfg-{}", std::process::id()));
+        let sp = SocialSettings::path(&dir);
+        assert_eq!(SocialSettings::load(&sp).unwrap(), SocialSettings::default());
+        assert!(!SocialSettings::default().enabled, "off until the user turns it on");
+        let s = SocialSettings { enabled: true, name: "A".into(), relay: "ws://127.0.0.1:7878".into(), hide_location: true, ..Default::default() };
+        s.save(&sp).unwrap();
+        assert_eq!(SocialSettings::load(&sp).unwrap(), s);
+        let fp = friends_path(&dir);
+        let f = vec![Friend { name: "Ben".into(), public: Identity::generate().public() }];
+        save_friends(&fp, &f).unwrap();
+        assert_eq!(load_friends(&fp).unwrap(), f);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&fp).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

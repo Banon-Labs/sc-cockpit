@@ -1,0 +1,28 @@
+   0.09s panels shown; active window at start 0x562c998af8b0
+  12.38s CLICK 1 received; active window now 0x562c998af8b0
+  14.01s CLICK 2 received; active window now 0x562c998af8b0
+  14.42s CLICK 3 received; active window now 0x562c998af8b0
+  14.86s CLICK 4 received; active window now 0x562c998af8b0
+  15.38s CLICK 5 received; active window now 0x562c998af8b0
+  25.11s FOCUS CHANGED -> window 562c9c209430
+  27.06s FOCUS CHANGED -> window 562c998af8b0
+  28.56s CLICK 6 received; active window now 0x562c998af8b0
+  28.71s CLICK 7 received; active window now 0x562c998af8b0
+  28.96s CLICK 8 received; active window now 0x562c998af8b0
+  29.28s FOCUS CHANGED -> window 562c9c209430
+  37.41s FOCUS CHANGED -> window 562c998af8b0
+  38.64s CLICK 9 received; active window now 0x562c998af8b0
+ 140.20s CLICK 10 received; active window now 0x562c998af8b0
+ 140.37s CLICK 11 received; active window now 0x562c998af8b0
+ 140.64s CLICK 12 received; active window now 0x562c998af8b0
+ 144.11s FOCUS CHANGED -> window 562c995cd260
+ 144.60s CLICK 13 received; active window now 0x562c995cd260
+ 144.87s FOCUS CHANGED -> window 562c9c209430
+ 144.89s FOCUS CHANGED -> window 562c998af8b0
+ 145.24s FOCUS CHANGED -> window 562c9c209430
+ 145.25s FOCUS CHANGED -> window 562c9c1efb20
+ 145.31s FOCUS CHANGED -> window 562c99660d50
+ 145.76s CLICK 14 received; active window now 0x562c99660d50
+ 145.93s FOCUS CHANGED -> window 562c9c1efb20
+ 146.00s FOCUS CHANGED -> window 562c9c209430
+ 157.46s FOCUS CHANGED -> window 562c998af8b0

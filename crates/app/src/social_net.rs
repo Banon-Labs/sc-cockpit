@@ -1,0 +1,338 @@
+//! The relay connection (`ws://` or `wss://`, certificates checked against the
+//! system store): a tokio thread that runs the client session against
+//! the relay, takes commands from the UI and sends back snapshots of what to
+//! show. Reconnects with a growing delay. Parties do not survive a reconnect
+//! (the relay keeps nothing), friends do (stored locally).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use sc_cockpit_social::client::{Event, Friend, Session};
+use sc_cockpit_social::codes;
+use sc_cockpit_social::identity::{Identity, Public};
+use sc_cockpit_social::payload::{BeaconKind, Direct, MemberStatus, PartyMsg};
+use sc_cockpit_social::wire::{self, ClientMsg, ServerMsg};
+use sc_cockpit_social::{Key, PartyId};
+use tokio_tungstenite::tungstenite::Message;
+
+#[derive(Debug, Clone)]
+pub enum Cmd {
+    AddFriend(String),
+    AcceptFriend(Key),
+    DeclineFriend(Key),
+    Unfriend(Key),
+    CreateParty { open: bool },
+    Join(String),
+    Admit(PartyId, Key),
+    DeclineJoin(PartyId, Key),
+    Remove(PartyId, Key),
+    Leave(PartyId),
+    SetOpen(PartyId, bool),
+    Status(MemberStatus),
+    Preset(PartyId, u16),
+    Beacon(BeaconKind),
+    Invite(Key, PartyId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Connecting,
+    Online,
+    Retrying(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct MemberView {
+    pub identity: Key,
+    pub label: String,
+    pub leader: bool,
+    pub me: bool,
+    pub status: Option<MemberStatus>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PartyView {
+    pub id: PartyId,
+    pub code: Option<String>,
+    pub i_lead: bool,
+    pub members: Vec<MemberView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct View {
+    pub link: Link,
+    pub my_code: String,
+    pub friends: Vec<(Friend, bool)>,
+    pub requests: Vec<(Public, String)>,
+    pub parties: Vec<PartyView>,
+    pub join_requests: Vec<(PartyId, Public)>,
+    /// Newest last.
+    pub notices: VecDeque<String>,
+}
+
+pub struct Config {
+    pub relay: String,
+    pub name: String,
+    pub visible: bool,
+    pub identity: Identity,
+    pub friends: Vec<Friend>,
+    pub friends_path: Option<PathBuf>,
+}
+
+struct Ui {
+    online: BTreeMap<Key, bool>,
+    join_requests: Vec<(PartyId, Public)>,
+    notices: VecDeque<String>,
+    link: Link,
+    last_status: Option<MemberStatus>,
+}
+
+fn label(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>, k: &Key) -> String {
+    let tag = codes::tag(k);
+    let name = statuses.map(|s| s.name.clone()).filter(|n| !n.is_empty()).or_else(|| friends.get(k).map(|f| f.name.clone()));
+    match name {
+        Some(n) => format!("{n} #{tag}"),
+        None => format!("#{tag}"),
+    }
+}
+
+fn view(s: &Session, ui: &Ui) -> View {
+    let me = s.public().identity;
+    let parties = s
+        .parties
+        .iter()
+        .map(|(id, p)| PartyView {
+            id: *id,
+            code: p.code.clone(),
+            i_lead: p.leader == Some(me),
+            members: p
+                .members
+                .iter()
+                .map(|m| MemberView {
+                    identity: m.identity,
+                    label: if m.identity == me { "you".into() } else { label(&s.friends, p.statuses.get(&m.identity), &m.identity) },
+                    leader: p.leader == Some(m.identity),
+                    me: m.identity == me,
+                    status: p.statuses.get(&m.identity).cloned(),
+                })
+                .collect(),
+        })
+        .collect();
+    View {
+        link: ui.link.clone(),
+        my_code: codes::friend_code(&me),
+        friends: s.friends.values().map(|f| (f.clone(), ui.online.get(&f.public.identity).copied().unwrap_or(false))).collect(),
+        requests: s.requests.values().cloned().collect(),
+        parties,
+        join_requests: ui.join_requests.clone(),
+        notices: ui.notices.clone(),
+    }
+}
+
+fn notice(ui: &mut Ui, text: String) {
+    ui.notices.push_back(text);
+    while ui.notices.len() > 6 {
+        ui.notices.pop_front();
+    }
+}
+
+/// Start the thread. Drop the command sender to stop it.
+pub fn start(cfg: Config) -> (async_channel::Sender<Cmd>, async_channel::Receiver<View>) {
+    let (cmd_tx, cmd_rx) = async_channel::unbounded::<Cmd>();
+    let (view_tx, view_rx) = async_channel::bounded::<View>(4);
+    std::thread::spawn(move || {
+        // TLS for wss:// relays: rustls with the system's certificate store.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        rt.block_on(run(cfg, cmd_rx, view_tx));
+    });
+    (cmd_tx, view_rx)
+}
+
+async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_channel::Sender<View>) {
+    let Config { relay, name, visible, identity, friends, friends_path } = cfg;
+    let mut s = Session::new(identity, &name, friends);
+    let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None };
+    let mut delay = Duration::from_secs(2);
+    loop {
+        ui.link = Link::Connecting;
+        let _ = views.force_send(view(&s, &ui));
+        let result = session(&relay, visible, &mut s, &mut ui, &cmds, &views, friends_path.as_ref()).await;
+        if cmds.is_closed() {
+            return;
+        }
+        // The relay forgets parties and presence on disconnect.
+        s.parties.clear();
+        ui.online.clear();
+        ui.join_requests.clear();
+        let reason = match result {
+            Ok(()) => "connection closed".to_owned(),
+            Err(e) => e,
+        };
+        if matches!(ui.link, Link::Online) {
+            delay = Duration::from_secs(2);
+        }
+        eprintln!("social: relay connection: {reason}");
+        ui.link = Link::Retrying(format!("{reason}; retrying in {} s", delay.as_secs()));
+        let _ = views.force_send(view(&s, &ui));
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(60));
+    }
+}
+
+/// `--relay-check`: connect, read the challenge, report. Sends nothing.
+pub fn check(url: &str) -> Result<(), String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let (mut ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(url)).await.map_err(|_| "no answer within 10 s".to_owned())?.map_err(|e| e.to_string())?;
+        let first = tokio::time::timeout(Duration::from_secs(10), ws.next()).await.map_err(|_| "connected, but no challenge within 10 s".to_owned())?;
+        match first {
+            Some(Ok(Message::Binary(b))) if matches!(wire::decode::<ServerMsg>(&b), Some(ServerMsg::Challenge { .. })) => {
+                let _ = ws.close(None).await;
+                Ok(())
+            }
+            _ => Err("connected, but the server did not speak the relay protocol".into()),
+        }
+    })
+}
+
+fn save(s: &Session, path: Option<&PathBuf>) {
+    if let Some(p) = path {
+        let list: Vec<Friend> = s.friends.values().cloned().collect();
+        if let Err(e) = crate::social_cfg::save_friends(p, &list) {
+            eprintln!("social: {e}");
+        }
+    }
+}
+
+async fn session(
+    relay: &str,
+    visible: bool,
+    s: &mut Session,
+    ui: &mut Ui,
+    cmds: &async_channel::Receiver<Cmd>,
+    views: &async_channel::Sender<View>,
+    friends_path: Option<&PathBuf>,
+) -> Result<(), String> {
+    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(relay)).await.map_err(|_| "relay did not answer".to_owned())?.map_err(|e| e.to_string())?;
+    let first = tokio::time::timeout(Duration::from_secs(10), ws.next()).await.map_err(|_| "no challenge".to_owned())?;
+    let Some(Ok(Message::Binary(b))) = first else { return Err("no challenge".into()) };
+    let Some(ServerMsg::Challenge { nonce }) = wire::decode(&b) else { return Err("unexpected first message".into()) };
+    ws.send(Message::binary(wire::encode(&s.hello(&nonce, visible)))).await.map_err(|e| e.to_string())?;
+    loop {
+        let mut out: Vec<ClientMsg> = Vec::new();
+        tokio::select! {
+            incoming = ws.next() => {
+                let m = match incoming {
+                    Some(Ok(Message::Binary(b))) => wire::decode::<ServerMsg>(&b).ok_or("undecodable message from relay")?,
+                    Some(Ok(Message::Close(_))) | None => return Ok(()),
+                    Some(Ok(_)) => continue,
+                    Some(Err(e)) => return Err(e.to_string()),
+                };
+                let (msgs, evs) = s.on_server(m);
+                out.extend(msgs);
+                let mut friends_changed = false;
+                for e in evs {
+                    match e {
+                        Event::Welcome => ui.link = Link::Online,
+                        Event::Refused(r) => return Err(format!("relay refused: {r}")),
+                        Event::Presence { identity, online } => {
+                            ui.online.insert(identity, online);
+                        }
+                        Event::FriendRequest { name, .. } => notice(ui, format!("friend request from {name}")),
+                        Event::FriendAdded(f) => {
+                            friends_changed = true;
+                            notice(ui, format!("{} is now a friend", f.name));
+                        }
+                        Event::FriendRemoved(_) => friends_changed = true,
+                        Event::FriendDeclined(_) => notice(ui, "friend request declined".into()),
+                        Event::LookupFailed => notice(ui, "no one online with that friend code".into()),
+                        Event::JoinRequest { party, from } => {
+                            notice(ui, format!("#{} asks to join your party", codes::tag(&from.identity)));
+                            ui.join_requests.push((party, from));
+                        }
+                        Event::JoinPending => notice(ui, "join request sent; waiting for the leader".into()),
+                        Event::NoSuchParty => notice(ui, "no party with that code".into()),
+                        Event::Declined(_) => notice(ui, "the leader declined your join request".into()),
+                        Event::PartyGone(_) => notice(ui, "you are no longer in the party".into()),
+                        Event::Beacon { from, kind, .. } => notice(ui, format!("beacon from {}: {kind:?}", label(&s.friends, None, &from))),
+                        Event::Invite { from, code, .. } => notice(ui, format!("{} invites you to a party{}", label(&s.friends, None, &from), code.map(|c| format!(" (code {c})")).unwrap_or_default())),
+                        Event::Preset { from, index, .. } => notice(ui, format!("{}: preset {index}", label(&s.friends, None, &from))),
+                        Event::Limited => notice(ui, "slow down: the relay limited a request".into()),
+                        Event::Denied => notice(ui, "the relay did not allow that".into()),
+                        Event::PartyChanged(party) => {
+                            // Send our status to the party once we hold its key.
+                            if let Some(st) = &ui.last_status {
+                                out.extend(s.to_party(&party, &PartyMsg::Status(st.clone())));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if friends_changed {
+                    save(s, friends_path);
+                }
+            }
+            cmd = cmds.recv() => {
+                let Ok(cmd) = cmd else { return Ok(()) };
+                match cmd {
+                    Cmd::AddFriend(code) => out.push(s.add_friend(&code)),
+                    Cmd::AcceptFriend(k) => {
+                        let (m, _) = s.accept_friend(&k);
+                        out.extend(m);
+                        save(s, friends_path);
+                    }
+                    Cmd::DeclineFriend(k) => out.extend(s.decline_friend(&k)),
+                    Cmd::Unfriend(k) => {
+                        let (m, _) = s.unfriend(&k);
+                        out.extend(m);
+                        save(s, friends_path);
+                    }
+                    Cmd::CreateParty { open } => out.push(s.create_party(open)),
+                    Cmd::Join(code) => out.push(ClientMsg::JoinByCode { code }),
+                    Cmd::Admit(p, k) => {
+                        ui.join_requests.retain(|(pp, f)| !(*pp == p && f.identity == k));
+                        out.push(ClientMsg::Admit { party: p, member: k });
+                    }
+                    Cmd::DeclineJoin(p, k) => {
+                        ui.join_requests.retain(|(pp, f)| !(*pp == p && f.identity == k));
+                        out.push(ClientMsg::Decline { party: p, member: k });
+                    }
+                    Cmd::Remove(p, k) => out.push(ClientMsg::Remove { party: p, member: k, block: true }),
+                    Cmd::Leave(p) => out.push(ClientMsg::Leave { party: p }),
+                    Cmd::SetOpen(p, open) => out.push(ClientMsg::SetOpen { party: p, open }),
+                    Cmd::Status(st) => {
+                        if ui.last_status.as_ref() != Some(&st) {
+                            for p in s.parties.keys().copied().collect::<Vec<_>>() {
+                                out.extend(s.to_party(&p, &PartyMsg::Status(st.clone())));
+                            }
+                            ui.last_status = Some(st);
+                        }
+                    }
+                    Cmd::Preset(p, i) => out.extend(s.to_party(&p, &PartyMsg::Preset(i))),
+                    Cmd::Beacon(kind) => {
+                        for p in s.parties.keys().copied().collect::<Vec<_>>() {
+                            out.extend(s.to_party(&p, &PartyMsg::Beacon { kind }));
+                        }
+                        for f in s.friends.keys().copied().collect::<Vec<_>>() {
+                            if ui.online.get(&f).copied().unwrap_or(false) {
+                                out.extend(s.to_friend(&f, &Direct::Beacon { kind }));
+                            }
+                        }
+                    }
+                    Cmd::Invite(friend, party) => {
+                        let code = s.parties.get(&party).and_then(|p| p.code.clone());
+                        out.extend(s.to_friend(&friend, &Direct::Invite { party, code, expires_s: 600 }));
+                    }
+                }
+            }
+        }
+        for m in out {
+            ws.send(Message::binary(wire::encode(&m))).await.map_err(|e| e.to_string())?;
+        }
+        let _ = views.force_send(view(s, ui));
+    }
+}

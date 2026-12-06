@@ -1,0 +1,28 @@
+81 frames in 5.0s (16.2/s), 6 distinct
+last frame 96 bytes:
+6: message (94 bytes)
+6.1: message (75 bytes)
+6.1.1: message (10 bytes)
+6.1.1.1: fixed32 f=100 u=1120403456
+6.1.1.2: fixed32 f=100 u=1120403456
+6.1.2: message (10 bytes)
+6.1.2.1: fixed32 f=1 u=1065353216
+6.1.2.2: fixed32 f=1 u=1065353216
+6.1.3: message (10 bytes)
+6.1.3.1: fixed32 f=100 u=1120403456
+6.1.3.2: fixed32 f=100 u=1120403456
+6.1.4: message (10 bytes)
+6.1.4.1: fixed32 f=100 u=1120403456
+6.1.4.2: fixed32 f=100 u=1120403456
+6.1.5: message (10 bytes)
+6.1.5.1: fixed32 f=36.5 u=1108475904
+6.1.5.2: fixed32 f=100 u=1120403456
+6.1.7: fixed32 f=60.4425 u=1114752289
+6.1.8: fixed32 f=1.00034 u=1065356082
+6.1.9: fixed32 f=1 u=1065353216
+6.2: message (6 bytes)
+6.2.1: varint 1
+6.2.4: varint <balance>
+6.3: message (7 bytes)
+6.3.1: fixed32 f=21 u=1101529085
+6.3.3: varint 1

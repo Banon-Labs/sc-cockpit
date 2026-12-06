@@ -1,0 +1,109 @@
+# Relay protocol
+
+The relay forwards messages between installs for parties, friends and beacons
+(SPEC SS8). It keeps live state in memory only, stores nothing, logs no
+addresses, and cannot read what it forwards: every payload between people is
+sealed end to end. This file is the protocol; `crates/social` implements the
+client side and the shared types, `crates/relay` the server.
+
+## Identity
+
+- Each install makes a random 32-byte **seed** once and keeps it in
+  `$XDG_DATA_HOME/sc-cockpit/identity` (mode 0600). It never leaves the
+  machine except inside a transfer code.
+- From the seed: an **Ed25519 signing key** (identity) and an **X25519 key**
+  (sealing), via HKDF-SHA256 with distinct labels. The relay sees only the two
+  public keys.
+- **Friend code**: the first 40 bits of SHA-256(identity public key), as 8
+  characters of the code alphabet. **Tag**: its first 4 characters, shown after
+  the display name (`Name #7K2Q`).
+- **Code alphabet**: `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (32 symbols, no 0/O,
+  1/I). Input is upper-cased; `0`, `O` read as invalid, not guessed.
+- **Transfer code**: the seed and the friend list, sealed with a key from a
+  random 10-character code the user copies to the new install. Not relay
+  traffic: the user moves the file.
+
+## Transport
+
+- WebSocket, binary frames, one message per frame, `postcard` encoding of the
+  `ClientMsg` / `ServerMsg` enums in `crates/social/src/wire.rs`.
+- TLS: the relay terminates it itself (`--tls-cert`, `--tls-key`, PEM), so
+  no proxy and no proxy access log is needed; without them it speaks plain
+  `ws://` for local tests. Clients check the certificate against the system
+  store (rustls, ring). `sc-cockpit --relay-check URL` tests a relay without
+  sending anything.
+- Frames over 16 KiB close the connection.
+
+## Session
+
+1. Server sends `Challenge { nonce }` (32 random bytes).
+2. Client sends `Hello { identity, sealing, sig, visible }`: `sig` is the
+   identity key's signature over `"sc-cockpit relay v1" || nonce || sealing`.
+   `visible = false` is "appear offline": the relay answers presence queries
+   for this key with offline and does not resolve its friend code.
+3. Server replies `Welcome` or `Refused { reason }` and closes.
+
+One connection per identity: a second `Hello` with the same key replaces the
+first.
+
+## Friends
+
+- `Lookup { code }` -> `Found { identity, sealing }` when a visible install
+  with that friend code is online, else `NotFound`. Rate-limited.
+- Everything between two friends is a `Direct { to, blob }`: `blob` is sealed
+  with the **pair key**, HKDF-SHA256 over the X25519 shared secret of the two
+  sealing keys, salted with both identity keys in sorted order. The relay
+  delivers it as `DirectFrom { from, blob }` if `to` is online, else replies
+  `Undelivered { to }`. Nothing is queued.
+- Inside the blob (`payload::Direct` in `crates/social`): friend request,
+  accept, decline, unfriend, status (online/away, in a party, joinable),
+  invite (party id and code, expires after 10 minutes), join request for a
+  private party, beacon.
+- `Watch { identities }` -> the relay sends `Presence { identity, online }` now
+  and on every change for those keys (online means connected and visible).
+  The relay learns the watcher's friend list this way; SPEC SS8 accepts that.
+
+## Parties
+
+- `CreateParty { open }` -> `PartyCreated { party, code }`. The creator is the
+  leader. `code` is 6 characters of the code alphabet, `None` when the party
+  is private (`open = false`).
+- `JoinByCode { code }`: the relay forwards `JoinRequest { party, from,
+  sealing }` to the leader and replies `JoinPending`; a wrong code replies
+  `NoSuchParty`. At most 5 attempts per minute per connection; blocked keys
+  get `NoSuchParty` too.
+- `Admit { party, member }` (leader only): the relay adds the member and tells
+  everyone `Members { party, leader, members }`. The leader then sends the
+  party key to the new member in a `Direct` (sealed with their pair key).
+- `Decline { party, member }`, `Remove { party, member, block }` (leader only).
+  After a removal the leader makes a new party key (next **epoch**) and sends
+  it to each remaining member by `Direct`.
+- `Leave { party }`. When the leader leaves, the longest-standing member
+  becomes leader. The party ends when the last member leaves; its code dies
+  with it.
+- `ToParty { party, epoch, blob }` -> every other member gets `FromParty {
+  party, from, epoch, blob }`. `blob` is sealed with the party key of that
+  epoch: status, presets, emotes, beacons.
+- `SetOpen { party, open }` (leader only): private mode on or off; turning it
+  on drops the code.
+
+## Sealing
+
+XChaCha20-Poly1305 with a random 24-byte nonce prefixed to the ciphertext.
+Associated data binds the context: `"direct" || from || to` for pair blobs,
+`"party" || party || epoch || from` for party blobs. A blob that fails to open
+is dropped.
+
+## Limits
+
+Per connection: 20 messages a second on average with bursts of 40, 5 code
+lookups and 5 join-by-code attempts a minute, up to 500 watched keys, at most
+16 members per party, at most 4 parties per connection. Exceeding a limit replies `Limited` (or closes the connection for
+oversized frames).
+
+## What the relay holds, in memory only
+
+Connected keys and their sockets, visibility, watch lists, parties (id, code,
+leader, members, blocked keys), rate-limit counters, and each connection's
+IP address only as long as the connection lives (for limits). No logs of any
+of it; errors are logged without keys, addresses or sizes.

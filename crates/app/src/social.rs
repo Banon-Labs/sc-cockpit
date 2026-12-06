@@ -1,0 +1,436 @@
+//! Social on the dashboard (SPEC §6, §8): a small panel on every context page
+//! and the full SOCIAL page. Social is off until the user turns it on here;
+//! only then does anything go to the relay.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Instant;
+
+use gtk::glib;
+use gtk::prelude::*;
+use sc_cockpit_social::identity::Identity;
+use sc_cockpit_social::payload::{BeaconKind, MemberStatus};
+
+use crate::social_cfg::{self, SocialSettings};
+use crate::social_net::{self, Cmd, Link, View};
+use crate::textfield::TextField;
+
+/// Preset messages (this project's own wording). Index = what is sent.
+pub const PRESETS: &[&str] = &["On my way", "Need help here", "Ready", "Wait for me", "Thanks", "Leaving soon"];
+const BEACONS: &[(BeaconKind, &str)] = &[(BeaconKind::Medical, "Medical"), (BeaconKind::Reinforcements, "Reinforcements"), (BeaconKind::Mining, "Mining"), (BeaconKind::Fuel, "Fuel")];
+
+pub struct Social {
+    /// The small panel's body (context pages).
+    pub small: gtk::Box,
+    /// The SOCIAL page's body.
+    pub page: gtk::Box,
+    settings: RefCell<SocialSettings>,
+    settings_path: Option<PathBuf>,
+    relay_override: Option<String>,
+    cmd: RefCell<Option<async_channel::Sender<Cmd>>>,
+    view: RefCell<Option<View>>,
+    note: RefCell<String>,
+    last_status: Cell<Option<Instant>>,
+    me: RefCell<std::rc::Weak<Social>>,
+    /// Built once: their text survives re-rendering.
+    fields: RefCell<Vec<Rc<TextField>>>,
+}
+
+fn label(text: &str, class: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.add_css_class(class);
+    l.set_xalign(0.0);
+    l.set_wrap(true);
+    l
+}
+
+fn button(text: &str) -> gtk::Button {
+    let b = gtk::Button::with_label(text);
+    b.add_css_class("hdr-btn");
+    b.set_focus_on_click(false);
+    b
+}
+
+fn clear(b: &gtk::Box) {
+    while let Some(c) = b.first_child() {
+        b.remove(&c);
+    }
+}
+
+fn status_line(s: &MemberStatus) -> String {
+    let mut parts = Vec::new();
+    if let Some(ship) = &s.ship {
+        parts.push(ship.clone());
+    }
+    if let Some(sh) = s.shields {
+        parts.push(if sh { "shields up".into() } else { "shields down".into() });
+    }
+    if let Some(m) = &s.flight_mode {
+        parts.push(m.clone());
+    }
+    match (&s.location, s.location_hidden, &s.star_system) {
+        (_, true, Some(sys)) => parts.push(format!("{sys} (location hidden)")),
+        (_, true, None) => parts.push("location hidden".into()),
+        (Some(l), false, _) => parts.push(l.clone()),
+        (None, false, Some(sys)) => parts.push(sys.clone()),
+        _ => {}
+    }
+    if s.server_hidden {
+        parts.push("server hidden".into());
+    } else if let Some(sv) = &s.server {
+        parts.push(format!("server {sv}"));
+    }
+    if parts.is_empty() { "no status yet".into() } else { parts.join(" · ") }
+}
+
+impl Social {
+    pub fn new(relay_override: Option<String>) -> Rc<Social> {
+        let settings_path = sc_cockpit_core::discovery::config_home().map(|c| SocialSettings::path(&c));
+        let (settings, note) = match settings_path.as_deref().map(SocialSettings::load) {
+            Some(Ok(s)) => (s, String::new()),
+            Some(Err(e)) => (SocialSettings::default(), format!("settings: {e}; using defaults")),
+            None => (SocialSettings::default(), String::new()),
+        };
+        let s = Rc::new(Social {
+            small: gtk::Box::new(gtk::Orientation::Vertical, 4),
+            page: gtk::Box::new(gtk::Orientation::Vertical, 8),
+            settings: RefCell::new(settings),
+            settings_path,
+            relay_override,
+            cmd: RefCell::new(None),
+            view: RefCell::new(None),
+            note: RefCell::new(note),
+            last_status: Cell::new(None),
+            me: RefCell::new(std::rc::Weak::new()),
+            fields: RefCell::new(Vec::new()),
+        });
+        *s.me.borrow_mut() = Rc::downgrade(&s);
+        s.make_fields();
+        if s.settings.borrow().enabled {
+            s.connect();
+        }
+        s.render();
+        s
+    }
+
+    fn weak(&self) -> std::rc::Weak<Social> {
+        self.me.borrow().clone()
+    }
+
+    fn make_fields(&self) {
+        let w = self.weak();
+        let name = TextField::new("display name (shown with your tag)", "SET NAME", move |t| {
+            if let Some(s) = w.upgrade() {
+                s.settings.borrow_mut().name = sc_cockpit_social::payload::clean_name(&t);
+                s.save_and_restart();
+            }
+        });
+        let w = self.weak();
+        let relay = TextField::new("relay address (ws://...)", "SET RELAY", move |t| {
+            if let Some(s) = w.upgrade() {
+                s.settings.borrow_mut().relay = t.trim().to_owned();
+                s.save_and_restart();
+            }
+        });
+        let w = self.weak();
+        let join = TextField::new("party code (6 characters)", "JOIN", move |t| {
+            if let Some(s) = w.upgrade() {
+                s.send(Cmd::Join(t));
+            }
+        });
+        let w = self.weak();
+        let friend = TextField::new("friend code (8 characters)", "ADD", move |t| {
+            if let Some(s) = w.upgrade() {
+                s.send(Cmd::AddFriend(t));
+            }
+        });
+        *self.fields.borrow_mut() = vec![name, relay, join, friend];
+    }
+
+    fn field(&self, i: usize) -> gtk::Box {
+        let f = self.fields.borrow()[i].clone();
+        if let Some(p) = f.root.parent().and_downcast::<gtk::Box>() {
+            p.remove(&f.root);
+        }
+        f.root.clone()
+    }
+
+    fn relay(&self) -> String {
+        self.relay_override.clone().unwrap_or_else(|| self.settings.borrow().relay.clone())
+    }
+
+    fn send(&self, c: Cmd) {
+        if let Some(tx) = self.cmd.borrow().as_ref() {
+            let _ = tx.try_send(c);
+        }
+    }
+
+    fn connect(&self) {
+        self.cmd.borrow_mut().take();
+        let relay = self.relay();
+        if relay.is_empty() {
+            *self.note.borrow_mut() = "no relay address: this project has no relay host yet; set one below for testing".into();
+            return;
+        }
+        let Some(data) = social_cfg::data_home() else {
+            *self.note.borrow_mut() = "no data folder (HOME unset)".into();
+            return;
+        };
+        let identity = match Identity::load_or_create(&Identity::path(&data)) {
+            Ok(i) => i,
+            Err(e) => {
+                *self.note.borrow_mut() = format!("identity: {e}");
+                return;
+            }
+        };
+        let fpath = social_cfg::friends_path(&data);
+        let friends = social_cfg::load_friends(&fpath).unwrap_or_else(|e| {
+            *self.note.borrow_mut() = format!("friends: {e}");
+            Vec::new()
+        });
+        let st = self.settings.borrow().clone();
+        let (tx, rx) = social_net::start(social_net::Config { relay, name: st.name.clone(), visible: !st.appear_offline, identity, friends, friends_path: Some(fpath) });
+        *self.cmd.borrow_mut() = Some(tx);
+        self.note.borrow_mut().clear();
+        let w = self.weak();
+        glib::spawn_future_local(async move {
+            while let Ok(v) = rx.recv().await {
+                let Some(s) = w.upgrade() else { return };
+                *s.view.borrow_mut() = Some(v);
+                s.render();
+            }
+        });
+    }
+
+    fn save_and_restart(&self) {
+        if let Some(p) = &self.settings_path
+            && let Err(e) = self.settings.borrow().save(p)
+        {
+            *self.note.borrow_mut() = e;
+        }
+        self.view.borrow_mut().take();
+        if self.settings.borrow().enabled {
+            self.connect();
+        } else {
+            // Dropping the sender stops the connection thread.
+            self.cmd.borrow_mut().take();
+        }
+        self.render();
+    }
+
+    /// Feed the player's state; sent to parties at most every 2 seconds and only when it changed.
+    pub fn status(&self, mut st: MemberStatus) {
+        if self.cmd.borrow().is_none() || self.last_status.get().is_some_and(|t| t.elapsed().as_secs_f32() < 2.0) {
+            return;
+        }
+        let cfg = self.settings.borrow();
+        st.name = cfg.name.clone();
+        if cfg.hide_location {
+            st.location = None;
+            st.location_hidden = true;
+        }
+        if cfg.hide_server {
+            st.server = None;
+            st.server_hidden = true;
+        }
+        drop(cfg);
+        self.last_status.set(Some(Instant::now()));
+        self.send(Cmd::Status(st));
+    }
+
+    fn toggle(&self, text: &str, on: bool, tip: &str, set: impl Fn(&mut SocialSettings) + 'static) -> gtk::Button {
+        let b = button(&format!("{} {text}", if on { "■" } else { "□" }));
+        b.set_tooltip_text(Some(tip));
+        let w = self.weak();
+        b.connect_clicked(move |_| {
+            if let Some(s) = w.upgrade() {
+                set(&mut s.settings.borrow_mut());
+                s.save_and_restart();
+            }
+        });
+        b
+    }
+
+    fn act(&self, text: &str, cmd: Cmd) -> gtk::Button {
+        let b = button(text);
+        let w = self.weak();
+        b.connect_clicked(move |_| {
+            if let Some(s) = w.upgrade() {
+                s.send(cmd.clone());
+            }
+        });
+        b
+    }
+
+    fn link_text(&self) -> String {
+        let note = self.note.borrow().clone();
+        if !self.settings.borrow().enabled {
+            return "social is off: nothing is sent until you turn it on on the SOCIAL page".into();
+        }
+        if !note.is_empty() {
+            return note;
+        }
+        match self.view.borrow().as_ref().map(|v| v.link.clone()) {
+            Some(Link::Online) => "connected to the relay".into(),
+            Some(Link::Retrying(r)) => format!("relay: {r}"),
+            Some(Link::Connecting) | None => "connecting to the relay…".into(),
+        }
+    }
+
+    pub fn render(&self) {
+        self.render_small();
+        self.render_page();
+    }
+
+    fn render_small(&self) {
+        let b = &self.small;
+        clear(b);
+        b.append(&label(&self.link_text(), "tile-note"));
+        let view = self.view.borrow().clone();
+        let Some(v) = view else { return };
+        for (party, from) in &v.join_requests {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let l = label(&format!("#{} wants to join", sc_cockpit_social::codes::tag(&from.identity)), "btn-label");
+            l.set_hexpand(true);
+            row.append(&l);
+            row.append(&self.act("ADMIT", Cmd::Admit(*party, from.identity)));
+            row.append(&self.act("DECLINE", Cmd::DeclineJoin(*party, from.identity)));
+            b.append(&row);
+        }
+        match v.parties.first() {
+            Some(p) => {
+                for m in p.members.iter().filter(|m| !m.me) {
+                    let st = m.status.as_ref().map(status_line).unwrap_or_else(|| "no status yet".into());
+                    b.append(&label(&format!("{}{}: {st}", m.label, if m.leader { " (lead)" } else { "" }), "btn-label"));
+                }
+                if p.members.len() == 1 {
+                    b.append(&label("your party is empty so far", "tile-note"));
+                }
+            }
+            None => b.append(&label("no party (SOCIAL page to start or join one)", "tile-note")),
+        }
+        for n in v.notices.iter().rev().take(2) {
+            b.append(&label(n, "tile-note"));
+        }
+    }
+
+    fn render_page(&self) {
+        // Rebuilding would move the field being typed in and drop its focus.
+        if self.fields.borrow().iter().any(|f| f.typing()) {
+            return;
+        }
+        let b = &self.page;
+        clear(b);
+        let st = self.settings.borrow().clone();
+        b.append(&label("SOCIAL", "section"));
+        b.append(&label(&self.link_text(), "status"));
+        let switches = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        switches.append(&self.toggle("social on", st.enabled, "connect to the relay; off means nothing is sent", |s| s.enabled = !s.enabled));
+        switches.append(&self.toggle("appear offline", st.appear_offline, "friends see you as offline and cannot find your code", |s| s.appear_offline = !s.appear_offline));
+        switches.append(&self.toggle("hide location", st.hide_location, "send only the star system to your party", |s| s.hide_location = !s.hide_location));
+        switches.append(&self.toggle("hide game server", st.hide_server, "do not send your game server to your party", |s| s.hide_server = !s.hide_server));
+        b.append(&switches);
+        b.append(&label(&format!("display name: {}", if st.name.is_empty() { "(not set)" } else { &st.name }), "btn-label"));
+        b.append(&self.field(0));
+        if self.relay_override.is_none() {
+            b.append(&label(&format!("relay: {}", if st.relay.is_empty() { "(none: no host yet)" } else { &st.relay }), "tile-note"));
+            b.append(&self.field(1));
+        }
+        let view = self.view.borrow().clone();
+        let Some(v) = view.filter(|_| st.enabled) else { return };
+        b.append(&label(&format!("your friend code: {}  (tag #{})", v.my_code, &v.my_code[..4]), "btn-label"));
+
+        b.append(&label("PARTY", "section"));
+        match v.parties.first() {
+            None => {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                row.append(&self.act("START PARTY", Cmd::CreateParty { open: true }));
+                row.append(&self.act("START PRIVATE PARTY", Cmd::CreateParty { open: false }));
+                b.append(&row);
+                b.append(&self.field(2));
+            }
+            Some(p) => {
+                let head = match (&p.code, p.i_lead) {
+                    (Some(c), _) => format!("party code {c} (joins need the leader's approval)"),
+                    (None, true) => "private party: only you can invite".into(),
+                    (None, false) => "private party".into(),
+                };
+                b.append(&label(&head, "btn-label"));
+                for m in &p.members {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    let st = if m.me { String::new() } else { m.status.as_ref().map(status_line).unwrap_or_else(|| "no status yet".into()) };
+                    let l = label(&format!("{}{}  {st}", m.label, if m.leader { " (lead)" } else { "" }), "btn-label");
+                    l.set_hexpand(true);
+                    row.append(&l);
+                    if p.i_lead && !m.me {
+                        row.append(&self.act("REMOVE", Cmd::Remove(p.id, m.identity)));
+                    }
+                    b.append(&row);
+                }
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                if p.i_lead {
+                    row.append(&self.act(if p.code.is_some() { "MAKE PRIVATE" } else { "OPEN WITH CODE" }, Cmd::SetOpen(p.id, p.code.is_none())));
+                }
+                row.append(&self.act("LEAVE", Cmd::Leave(p.id)));
+                b.append(&row);
+                let presets = gtk::FlowBox::new();
+                presets.set_selection_mode(gtk::SelectionMode::None);
+                presets.set_max_children_per_line(6);
+                for (i, text) in PRESETS.iter().enumerate() {
+                    presets.insert(&self.act(text, Cmd::Preset(p.id, i as u16)), -1);
+                }
+                b.append(&presets);
+            }
+        }
+        for (party, from) in &v.join_requests {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let l = label(&format!("#{} asks to join", sc_cockpit_social::codes::tag(&from.identity)), "btn-label");
+            l.set_hexpand(true);
+            row.append(&l);
+            row.append(&self.act("ADMIT", Cmd::Admit(*party, from.identity)));
+            row.append(&self.act("DECLINE", Cmd::DeclineJoin(*party, from.identity)));
+            b.append(&row);
+        }
+
+        b.append(&label("BEACON (to friends and your party)", "section"));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        for (k, text) in BEACONS {
+            row.append(&self.act(text, Cmd::Beacon(*k)));
+        }
+        b.append(&row);
+
+        b.append(&label("FRIENDS", "section"));
+        b.append(&self.field(3));
+        for (public, name) in &v.requests {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let l = label(&format!("{name} #{} wants to be friends", sc_cockpit_social::codes::tag(&public.identity)), "btn-label");
+            l.set_hexpand(true);
+            row.append(&l);
+            row.append(&self.act("ACCEPT", Cmd::AcceptFriend(public.identity)));
+            row.append(&self.act("DECLINE", Cmd::DeclineFriend(public.identity)));
+            b.append(&row);
+        }
+        if v.friends.is_empty() {
+            b.append(&label("no friends yet: share your friend code, or add theirs", "tile-note"));
+        }
+        let party = v.parties.first().map(|p| p.id);
+        for (f, online) in &v.friends {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let l = label(&format!("{} {} #{}", if *online { "●" } else { "○" }, f.name, sc_cockpit_social::codes::tag(&f.public.identity)), "btn-label");
+            l.set_hexpand(true);
+            row.append(&l);
+            if let (Some(p), true) = (party, *online) {
+                row.append(&self.act("INVITE", Cmd::Invite(f.public.identity, p)));
+            }
+            row.append(&self.act("UNFRIEND", Cmd::Unfriend(f.public.identity)));
+            b.append(&row);
+        }
+        if !v.notices.is_empty() {
+            b.append(&label("RECENT", "section"));
+            for n in v.notices.iter().rev() {
+                b.append(&label(n, "tile-note"));
+            }
+        }
+    }
+}

@@ -1,0 +1,191 @@
+float-step=1.0 heartbeat=30.0s duration=600.0s
+   0.0s BASELINE 17 leaves
+   0.0s = 6.1.1.1: fixed32 f=100 u=1120403456
+   0.0s = 6.1.1.2: fixed32 f=100 u=1120403456
+   0.0s = 6.1.2.1: fixed32 f=1 u=1065353216
+   0.0s = 6.1.2.2: fixed32 f=1 u=1065353216
+   0.0s = 6.1.3.1: fixed32 f=96.947 u=1120003291
+   0.0s = 6.1.3.2: fixed32 f=100 u=1120403456
+   0.0s = 6.1.4.1: fixed32 f=75.42 u=1117181701
+   0.0s = 6.1.4.2: fixed32 f=100 u=1120403456
+   0.0s = 6.1.5.1: fixed32 f=36.5 u=1108475904
+   0.0s = 6.1.5.2: fixed32 f=100 u=1120403456
+   0.0s = 6.1.7: fixed32 f=59.3435 u=1114464202
+   0.0s = 6.1.8: fixed32 f=1.00034 u=1065356082
+   0.0s = 6.1.9: fixed32 f=1 u=1065353216
+   0.0s = 6.2.1: varint 1
+   0.0s = 6.2.4: varint <balance>
+   0.0s = 6.3.1: fixed32 f=21 u=1101529085
+   0.0s = 6.3.3: varint 1
+   0.9s 6.1.7: fixed32 f=59.3435 u=1114464202 -> fixed32 f=60.4519 u=1114754747
+   2.9s 6.1.7: fixed32 f=60.4519 u=1114754747 -> fixed32 f=59.0928 u=1114398477
+  13.0s 6.1.7: fixed32 f=59.0928 u=1114398477 -> fixed32 f=60.4107 u=1114743939
+  17.0s 6.1.7: fixed32 f=60.4107 u=1114743939 -> fixed32 f=62.345 u=1115251012
+  18.9s 6.1.7: fixed32 f=62.345 u=1115251012 -> fixed32 f=59.6197 u=1114536605
+  30.0s heartbeat: 444 frames, 0 parse errors
+  36.9s 6.1.7: fixed32 f=59.6197 u=1114536605 -> fixed32 f=60.9987 u=1114898081
+  40.0s 6.1.7: fixed32 f=60.9987 u=1114898081 -> fixed32 f=59.5508 u=1114518528
+  44.0s 6.1.7: fixed32 f=59.5508 u=1114518528 -> fixed32 f=61.5118 u=1115032599
+  44.9s 6.1.7: fixed32 f=61.5118 u=1115032599 -> fixed32 f=65.4415 u=1115873806
+  45.9s 6.1.7: fixed32 f=65.4415 u=1115873806 -> fixed32 f=66.5595 u=1116020338
+  46.7s 6.1.7: fixed32 f=66.5595 u=1116020338 -> fixed32 f=69.6984 u=1116431759
+  47.7s 6.1.7: fixed32 f=69.6984 u=1116431759 -> fixed32 f=73.1305 u=1116881613
+  48.4s 6.1.7: fixed32 f=73.1305 u=1116881613 -> fixed32 f=75.6486 u=1117211670
+  49.2s 6.1.7: fixed32 f=75.6486 u=1117211670 -> fixed32 f=77.3873 u=1117439559
+  50.0s 6.1.7: fixed32 f=77.3873 u=1117439559 -> fixed32 f=79.572 u=1117725911
+  50.8s 6.1.7: fixed32 f=79.572 u=1117725911 -> fixed32 f=83.2196 u=1118204019
+  51.4s 6.1.7: fixed32 f=83.2196 u=1118204019 -> fixed32 f=85.8201 u=1118544868
+  52.8s 6.1.7: fixed32 f=85.8201 u=1118544868 -> fixed32 f=86.8974 u=1118686068
+  53.5s 6.1.7: fixed32 f=86.8974 u=1118686068 -> fixed32 f=89.7611 u=1119061418
+  54.4s 6.1.7: fixed32 f=89.7611 u=1119061418 -> fixed32 f=91.4452 u=1119282157
+  55.0s 6.1.7: fixed32 f=91.4452 u=1119282157 -> fixed32 f=95.0932 u=1119760311
+  56.8s 6.1.7: fixed32 f=95.0932 u=1119760311 -> fixed32 f=99.798 u=1120376983
+  57.4s 6.1.7: fixed32 f=99.798 u=1120376983 -> fixed32 f=98.6195 u=1120222511
+  58.1s 6.1.7: fixed32 f=98.6195 u=1120222511 -> fixed32 f=101.183 u=1120558461
+  58.6s 6.1.7: fixed32 f=101.183 u=1120558461 -> fixed32 f=102.291 u=1120703702
+  59.2s 6.1.7: fixed32 f=102.291 u=1120703702 -> fixed32 f=99.6291 u=1120354835
+  59.7s 6.1.7: fixed32 f=99.6291 u=1120354835 -> fixed32 f=97.2409 u=1120041814
+  60.0s heartbeat: 890 frames, 0 parse errors
+  60.3s 6.1.7: fixed32 f=97.2409 u=1120041814 -> fixed32 f=89.2482 u=1118994194
+  61.1s 6.1.7: fixed32 f=89.2482 u=1118994194 -> fixed32 f=85.7312 u=1118533211
+  61.8s 6.1.7: fixed32 f=85.7312 u=1118533211 -> fixed32 f=82.5402 u=1118114961
+  62.5s 6.1.7: fixed32 f=82.5402 u=1118114961 -> fixed32 f=81.2563 u=1117946679
+  63.2s 6.1.7: fixed32 f=81.2563 u=1117946679 -> fixed32 f=73.3685 u=1116912815
+  64.1s 6.1.7: fixed32 f=73.3685 u=1116912815 -> fixed32 f=66.6389 u=1116030749
+  64.6s 6.1.4.1: fixed32 f=75.42 u=1117181701 -> fixed32 f=74.4196 u=1117050578
+  65.0s 6.1.7: fixed32 f=66.6389 u=1116030749 -> fixed32 f=59.975 u=1114629735
+  70.9s 6.1.7: fixed32 f=59.975 u=1114629735 -> fixed32 f=58.9511 u=1114361330
+  71.9s 6.1.7: fixed32 f=58.9511 u=1114361330 -> fixed32 f=60.9639 u=1114888967
+  73.9s 6.1.7: fixed32 f=60.9639 u=1114888967 -> fixed32 f=59.1948 u=1114425209
+  75.9s 6.1.7: fixed32 f=59.1948 u=1114425209 -> fixed32 f=60.6755 u=1114813359
+  78.9s 6.1.7: fixed32 f=60.6755 u=1114813359 -> fixed32 f=64.534 u=1115754853
+  79.8s 6.1.7: fixed32 f=64.534 u=1115754853 -> fixed32 f=58.9604 u=1114363776
+  81.8s 6.1.7: fixed32 f=58.9604 u=1114363776 -> fixed32 f=59.9919 u=1114634153
+  84.5s 6.2.1: varint 1 -> varint 3
+  84.5s 6.2.3: absent -> string 'DRAK_Clipper_Pilot_Seat_<id>'
+  85.8s 6.1.7: fixed32 f=59.9919 u=1114634153 -> fixed32 f=58.8537 u=1114335786
+  87.9s 6.1.7: fixed32 f=58.8537 u=1114335786 -> fixed32 f=60.1047 u=1114663732
+  88.9s 6.1.7: fixed32 f=60.1047 u=1114663732 -> fixed32 f=58.8883 u=1114344871
+  90.1s heartbeat: 1338 frames, 0 parse errors
+  90.9s 6.1.7: fixed32 f=58.8883 u=1114344871 -> fixed32 f=61.0689 u=1114916505
+  92.9s 6.1.7: fixed32 f=61.0689 u=1114916505 -> fixed32 f=58.9784 u=1114368482
+  93.9s 6.1.7: fixed32 f=58.9784 u=1114368482 -> fixed32 f=60.7476 u=1114832267
+  94.2s 3.2.1: absent -> string 'DRAK_Clipper_<id>'
+  94.2s 3.2.2: absent -> string 'DRAK_Clipper'
+  94.2s 3.2.4: absent -> varint 1
+  94.2s 3.2.7.1: absent -> varint 1
+  94.2s 3.2.7.10: absent -> varint 1
+  94.2s 3.2.7.2: absent -> varint 2
+  94.2s 3.2.7.3: absent -> varint 2
+  94.2s 3.2.7.4: absent -> varint 1
+  94.2s 3.2.7.5: absent -> varint 2
+  94.2s 3.2.7.6: absent -> varint 2
+  94.2s 3.2.7.7: absent -> varint 1
+  94.2s 3.2.7.8: absent -> varint 1
+  94.2s 3.2.7.9: absent -> varint 1
+  94.2s 3.2.8.1.1: absent -> varint 1
+  94.2s 3.2.8.1.2: absent -> varint 3
+  94.2s 3.2.8.1.3: absent -> varint 3
+  94.2s 3.2.8.2.1.1: absent -> varint 1
+  94.2s 3.2.8.2.1.2: absent -> varint 1
+  94.2s 3.2.8.2.10.1: absent -> varint 1
+  94.2s 3.2.8.2.10.2: absent -> varint 1
+  94.2s 3.2.8.2.11.1: absent -> varint 1
+  94.2s 3.2.8.2.11.2: absent -> varint 1
+  94.2s 3.2.8.2.15: absent -> varint 1
+  94.2s 3.2.8.2.16.1: absent -> varint 1
+  94.2s 3.2.8.2.16.2: absent -> varint 1
+  94.2s 3.2.8.2.17: absent -> varint 1
+  94.2s 3.2.8.2.18.1: absent -> varint 1
+  94.2s 3.2.8.2.18.2: absent -> varint 1
+  94.2s 3.2.8.2.2.1: absent -> varint 1
+  94.2s 3.2.8.2.2.2: absent -> varint 1
+  94.2s 3.2.8.2.3.1: absent -> varint 1
+  94.2s 3.2.8.2.3.2: absent -> varint 1
+  94.2s 3.2.8.2.4.1: absent -> varint 1
+  94.2s 3.2.8.2.4.2: absent -> varint 1
+  94.2s 3.2.8.2.5: absent -> empty {}
+  94.2s 3.2.8.2.6: absent -> varint 1
+  94.2s 3.2.8.2.7.1: absent -> varint 1
+  94.2s 3.2.8.2.7.2: absent -> varint 1
+  94.2s 3.2.8.2.8.1: absent -> varint 1
+  94.2s 3.2.8.2.9.1: absent -> varint 1
+  94.2s 3.2.8.3.4: absent -> empty {}
+  94.2s 3.2.8.3.5.3: absent -> fixed32 f=1 u=1065353216
+  94.2s 3.2.8.3.6: absent -> fixed32 f=1119.56 u=1150022144
+  94.2s 3.2.8.3.7: absent -> fixed32 f=6.9274 u=1088269628
+  94.2s 3.2.8.3.9: absent -> fixed32 f=1.19999 u=1067030865
+  94.2s 3.2.9.1: absent -> varint 1
+  94.2s 3.2.9.3: absent -> varint 1
+  94.2s 3.2.9.4: absent -> varint 1
+  94.2s 3.2.9.5: absent -> varint 1
+  94.2s 3.2.9.7: absent -> varint 1
+  94.2s 3.2.9.8: absent -> varint 1
+  94.2s 3.2.9.9: absent -> varint 1
+  94.2s 4.1: absent -> empty {}
+  94.2s 4.5[0].1: absent -> varint 1
+  94.2s 4.5[1].1: absent -> varint 2
+  94.2s 5.1.1: absent -> varint 3
+  94.2s 6.2.2: absent -> varint 1
+  94.3s 3.2.8.3.1: absent -> fixed32 f=0.000228207 u=963594959
+  94.3s 3.2.8.3.10: absent -> fixed32 f=310.033 u=1134232619
+  94.3s 3.2.8.3.4: empty {} -> absent
+  94.3s 3.2.8.3.4.1: absent -> fixed32 f=1.00034 u=1065356082
+  94.3s 3.2.8.3.8: absent -> fixed32 f=-0.000228207 u=3111078607
+  94.3s 4.4[GATS_BallisticGatling_S3_<id>].1: absent -> string 'GATS_BallisticGatling_S3_<id>'
+  94.3s 4.4[GATS_BallisticGatling_S3_<id>].2: absent -> varint 1
+  94.3s 4.4[GATS_BallisticGatling_S3_<id>].3: absent -> varint 1
+  94.3s 4.4[GATS_BallisticGatling_S3_<id>].4: absent -> varint 1
+  94.3s 4.4[GATS_BallisticGatling_S3_<id>].1: absent -> string 'GATS_BallisticGatling_S3_<id>'
+  94.3s 4.4[GATS_BallisticGatling_S3_<id>].2: absent -> varint 1
+  94.3s 4.4[GATS_BallisticGatling_S3_<id>].3: absent -> varint 1
+  94.3s 4.4[GATS_BallisticGatling_S3_<id>].4: absent -> varint 1
+  94.3s 4.5[0].2: absent -> varint 48
+  94.3s 4.5[1].2: absent -> varint 5
+  94.3s 5.1.1: varint 3 -> absent
+  94.3s 3.2.8.3.4: absent -> empty {}
+  94.3s 3.2.8.3.4.1: fixed32 f=1.00034 u=1065356082 -> absent
+  94.4s 3.2.8.2.2.2: varint 1 -> absent
+  94.4s 3.2.8.2.4.2: varint 1 -> absent
+  94.5s 3.2.7.2: varint 2 -> varint 4
+  95.9s 6.1.9: fixed32 f=1 u=1065353216 -> fixed32 f=1 u=1065353215
+  97.9s 6.1.7: fixed32 f=60.7476 u=1114832267 -> fixed32 f=59.002 u=1114374668
+  98.9s 6.1.7: fixed32 f=59.002 u=1114374668 -> fixed32 f=60.5616 u=1114783520
+  99.9s 6.1.7: fixed32 f=60.5616 u=1114783520 -> fixed32 f=59.0617 u=1114390327
+ 100.9s 6.1.7: fixed32 f=59.0617 u=1114390327 -> fixed32 f=60.4186 u=1114746022
+ 103.2s 6.1.3.1: fixed32 f=96.947 u=1120003291 -> fixed32 f=95.9468 u=1119872201
+ 105.9s 6.1.7: fixed32 f=60.4186 u=1114746022 -> fixed32 f=59.234 u=1114435496
+ 106.9s 6.1.7: fixed32 f=59.234 u=1114435496 -> fixed32 f=61.0282 u=1114905812
+ 107.9s 6.1.7: fixed32 f=61.0282 u=1114905812 -> fixed32 f=59.2654 u=1114443724
+ 112.0s 6.1.7: fixed32 f=59.2654 u=1114443724 -> fixed32 f=60.393 u=1114739319
+ 118.8s 6.1.7: fixed32 f=60.393 u=1114739319 -> fixed32 f=59.2392 u=1114436848
+ 120.1s heartbeat: 1802 frames, 0 parse errors
+ 120.4s 3.2.7.6: varint 2 -> varint 1
+ 120.5s 3.2.7.4: varint 1 -> varint 2
+ 121.1s 3.2.9.8: varint 1 -> absent
+ 121.1s 3.2.9.9: varint 1 -> absent
+ 123.1s 3.2.7.4: varint 2 -> varint 4
+ 123.1s 3.2.7.6: varint 1 -> varint 2
+ 123.2s 3.2.7.4: varint 4 -> varint 1
+ 123.5s 3.2.9.8: absent -> varint 1
+ 123.5s 3.2.9.9: absent -> varint 1
+ 125.7s 3.2.7.4: varint 1 -> varint 2
+ 125.7s 3.2.7.6: varint 2 -> varint 1
+ 126.1s 3.2.9.8: varint 1 -> absent
+ 126.1s 3.2.9.9: varint 1 -> absent
+ 128.0s 6.1.7: fixed32 f=59.2392 u=1114436848 -> fixed32 f=60.3939 u=1114739554
+ 138.0s 6.1.7: fixed32 f=60.3939 u=1114739554 -> fixed32 f=58.8972 u=1114347202
+ 141.0s 6.1.7: fixed32 f=58.8972 u=1114347202 -> fixed32 f=60.6515 u=1114807084
+ 142.0s 6.1.7: fixed32 f=60.6515 u=1114807084 -> fixed32 f=59.6189 u=1114536380
+ 148.0s 6.1.7: fixed32 f=59.6189 u=1114536380 -> fixed32 f=60.7359 u=1114829210
+ 149.0s 6.1.7: fixed32 f=60.7359 u=1114829210 -> fixed32 f=59.5816 u=1114526614
+ 149.3s 6.1.4.1: fixed32 f=74.4196 u=1117050578 -> fixed32 f=73.4191 u=1116919442
+ 150.0s 6.1.7: fixed32 f=59.5816 u=1114526614 -> fixed32 f=61.1781 u=1114945116
+ 150.2s heartbeat: 2276 frames, 0 parse errors
+ 154.0s 6.1.7: fixed32 f=61.1781 u=1114945116 -> fixed32 f=60.0618 u=1114652490
+ 156.0s 6.1.7: fixed32 f=60.0618 u=1114652490 -> fixed32 f=58.8254 u=1114328363
+ 158.0s 6.1.7: fixed32 f=58.8254 u=1114328363 -> fixed32 f=60.919 u=1114877197
+ 162.0s 6.1.7: fixed32 f=60.919 u=1114877197 -> fixed32 f=58.8183 u=1114326525
+ 162.9s 6.1.7: fixed32 f=58.8183 u=1114326525 -> fixed32 f=60.0852 u=1114658634
+ 164.9s 6.1.7: fixed32 f=60.0852 u=1114658634 -> fixed32 f=58.9498 u=1114360985
+ 166.0s 6.1.7: fixed32 f=58.9498 u=1114360985 -> fixed32 f=60.0227 u=1114642247
