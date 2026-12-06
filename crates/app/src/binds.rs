@@ -20,9 +20,10 @@ pub fn channel() -> Result<Channel, String> {
 /// (`None` when the file does not exist yet).
 pub fn load_parts(ch: &Channel) -> Result<(DefaultProfile, Vec<Rebind>, Option<String>), String> {
     let p4k_path = ch.data_p4k();
-    let m = p4k::find(&p4k_path, DEFAULT_PROFILE).map_err(|e| e.to_string())?;
-    let raw = p4k::read(&p4k_path, &m, 16 << 20).map_err(|e| e.to_string())?;
-    let root = cryxml::parse(&raw).map_err(|e| e.to_string())?;
+    let at = |e: &dyn std::fmt::Display| format!("{}: {e}", p4k_path.display());
+    let m = p4k::find(&p4k_path, DEFAULT_PROFILE).map_err(|e| at(&e))?;
+    let raw = p4k::read(&p4k_path, &m, 16 << 20).map_err(|e| at(&e))?;
+    let root = cryxml::parse(&raw).map_err(|e| format!("{DEFAULT_PROFILE} in {}: {e}", p4k_path.display()))?;
     let defaults = DefaultProfile::from_element(&root);
     let (rebinds, text) = match std::fs::read_to_string(ch.actionmaps()) {
         Ok(t) => (parse_actionmaps(&t).map_err(|e| e.to_string())?, Some(t)),
