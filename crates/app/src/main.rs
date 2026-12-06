@@ -29,6 +29,9 @@ mod telemetry_cmd;
 mod textfield;
 mod transfer_cmd;
 mod ui;
+mod update_cmd;
+mod update_net;
+mod update_view;
 
 use std::path::PathBuf;
 use std::cell::RefCell;
@@ -162,6 +165,9 @@ fn main() -> glib::ExitCode {
     }
     if args.report {
         return report_cmd::run();
+    }
+    if args.check_update {
+        return update_cmd::run_cli();
     }
     match &args.transfer {
         Some(args::TransferCmd::Export(f)) => return transfer_cmd::run_export(f),

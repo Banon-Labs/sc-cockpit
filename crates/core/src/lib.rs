@@ -25,4 +25,5 @@ pub mod settings;
 pub mod shipview;
 pub mod source;
 pub mod telemetry;
+pub mod update;
 pub mod wire;

@@ -236,7 +236,8 @@ Needs a relay server run by this project. All of it is opt-in.
 - Packaging: **decided: AppImage** for Linux. No sandbox, so the
   app can read `/proc`, the Wine prefix, `~/.config/starcitizen-lug`, the
   Hyprland socket and `/dev/uinput`. Self-update (SS9) replaces the AppImage from
-  a release feed. Where releases are hosted is open. **Decided:** the AppImage carries the app and `gtk4-layer-shell` and
+  a release feed. **Decided:** releases are hosted on GitHub Releases of
+  `Banon-Labs/sc-cockpit` (feed format and signing: `docs/RELEASES.md`). **Decided:** the AppImage carries the app and `gtk4-layer-shell` and
   uses the system's GTK 4 (4.12 or newer) and its Wayland and graphics
   libraries; it says so plainly on systems with an older GTK. The usual GTK
   bundler forces the X11 backend, which has no layer-shell, so the packaging

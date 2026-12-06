@@ -379,6 +379,11 @@ impl Dashboard {
         report.set_focus_on_click(false);
         report.set_tooltip_text(Some("save a local report (log, last crash, versions; home path and user name removed) and show what is in it; nothing is sent"));
         header.append(&report);
+        let update = gtk::Button::with_label("UPDATE");
+        update.add_css_class("hdr-btn");
+        update.set_focus_on_click(false);
+        update.set_tooltip_text(Some("new release, changelog and INSTALL; turn the check on start on or off"));
+        header.append(&update);
         // The dashboard takes no keyboard, so a click is the only way to close it.
         let quit = gtk::Button::with_label("QUIT");
         quit.add_css_class("hdr-btn");
@@ -401,6 +406,7 @@ impl Dashboard {
         peek_note.set_visible(false);
         root.append(&peek_note);
         root.append(&report_view(&report));
+        root.append(&crate::update_view::view(&update));
         root.append(&crate::gamefiles::view(&telemetry_btn, &keybinds_btn));
         if let Some(n) = placement_note {
             let w = label(&n, "warn");
