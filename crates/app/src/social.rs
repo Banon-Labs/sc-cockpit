@@ -14,7 +14,7 @@ use sc_cockpit_social::identity::Identity;
 use sc_cockpit_social::payload::{Away, BeaconKind, MemberStatus, PRESETS};
 
 use crate::social_cfg::{self, SocialSettings};
-use crate::social_net::{self, Cmd, Link, Presence, View};
+use crate::social_net::{self, Cmd, Link, Presence, SquadView, View};
 use crate::textfield::TextField;
 
 const BEACONS: &[(BeaconKind, &str)] = &[(BeaconKind::Medical, "Medical"), (BeaconKind::Reinforcements, "Reinforcements"), (BeaconKind::Mining, "Mining"), (BeaconKind::Fuel, "Fuel")];
@@ -46,6 +46,10 @@ pub struct Social {
     me: RefCell<std::rc::Weak<Social>>,
     /// Built once: their text survives re-rendering.
     fields: RefCell<Vec<Rc<TextField>>>,
+    /// Leader: the squad the squad-name field renames; `None` makes a new one.
+    squad_target: Cell<Option<u32>>,
+    /// Presets, emotes and beacons go to my squad only.
+    squad_only: Cell<bool>,
 }
 
 fn label(text: &str, class: &str) -> gtk::Label {
@@ -107,6 +111,24 @@ fn friend_of_note(by: &Option<String>) -> String {
 /// " [ORG]" for a non-empty local org tag.
 fn org_suffix(org: &str) -> String {
     if org.is_empty() { String::new() } else { format!(" [{org}]") }
+}
+
+/// The squad after `cur` in the leader's order; after the last, none; from
+/// none, the first. What the leader's SQUAD button on a member steps to.
+fn next_squad(squads: &[SquadView], cur: Option<u32>) -> Option<u32> {
+    match cur {
+        None => squads.first().map(|q| q.id),
+        Some(id) => squads.iter().skip_while(|q| q.id != id).nth(1).map(|q| q.id),
+    }
+}
+
+/// A squad group's heading in the party list.
+fn squad_heading(sq: Option<&SquadView>, mine: Option<u32>) -> String {
+    match sq {
+        Some(q) if Some(q.id) == mine => format!("SQUAD {} (yours)", q.name),
+        Some(q) => format!("SQUAD {}", q.name),
+        None => "NO SQUAD".into(),
+    }
 }
 
 fn clear(b: &gtk::Box) {
@@ -187,6 +209,8 @@ impl Social {
             toast_seen: Cell::new(0),
             me: RefCell::new(std::rc::Weak::new()),
             fields: RefCell::new(Vec::new()),
+            squad_target: Cell::new(None),
+            squad_only: Cell::new(false),
         });
         *s.me.borrow_mut() = Rc::downgrade(&s);
         s.make_fields();
@@ -249,7 +273,20 @@ impl Social {
                 s.render();
             }
         });
-        *self.fields.borrow_mut() = vec![name, relay, join, friend, org];
+        let w = self.weak();
+        let squad = TextField::new("squad name (e.g. Alpha)", "SET SQUAD", move |t| {
+            if let Some(s) = w.upgrade() {
+                let party = s.view.borrow().as_ref().and_then(|v| v.parties.first().filter(|p| p.i_lead).map(|p| p.id));
+                if let Some(p) = party {
+                    match s.squad_target.take() {
+                        Some(id) => s.send(Cmd::RenameSquad(p, id, t)),
+                        None => s.send(Cmd::CreateSquad(p, t)),
+                    }
+                }
+                s.render();
+            }
+        });
+        *self.fields.borrow_mut() = vec![name, relay, join, friend, org, squad];
     }
 
     fn field(&self, i: usize) -> gtk::Box {
@@ -625,19 +662,53 @@ impl Social {
                     (None, false) => "private party".into(),
                 };
                 b.append(&label(&head, "btn-label"));
-                for m in &p.members {
-                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                    let st = if m.me { String::new() } else { m.status.as_ref().map(status_line).unwrap_or_else(|| "no status yet".into()) };
-                    let l = label(&format!("{}{}{}  {st}", if m.me { "" } else { presence_mark(m.presence) }, if m.me { format!("you{}", org_suffix(&self.settings.borrow().org)) } else { m.label.clone() }, if m.leader { " (lead)" } else { "" }), "btn-label");
-                    l.set_hexpand(true);
-                    row.append(&l);
-                    if p.i_lead && !m.me {
-                        row.append(&self.act("REMOVE", Cmd::Remove(p.id, m.identity)));
+                // Grouped: my squad first, then the other squads, then no squad.
+                for (sq, members) in &p.groups {
+                    if !p.squads.is_empty() {
+                        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                        let l = label(&squad_heading(sq.as_ref(), p.my_squad), "tile-note");
+                        l.set_hexpand(true);
+                        row.append(&l);
+                        if let (true, Some(q)) = (p.i_lead, sq) {
+                            let rename = button("RENAME");
+                            rename.set_tooltip_text(Some("type the new name in the squad field below"));
+                            let (w, id) = (self.weak(), q.id);
+                            rename.connect_clicked(move |_| {
+                                if let Some(s) = w.upgrade() {
+                                    s.squad_target.set(Some(id));
+                                    s.render();
+                                }
+                            });
+                            row.append(&rename);
+                            row.append(&self.act("REMOVE SQUAD", Cmd::RemoveSquad(p.id, q.id)));
+                        }
+                        b.append(&row);
                     }
-                    if !m.me {
-                        row.append(&self.block_button(m.identity));
+                    for m in members {
+                        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                        let st = if m.me { String::new() } else { m.status.as_ref().map(status_line).unwrap_or_else(|| "no status yet".into()) };
+                        let l = label(&format!("{}{}{}  {st}", if m.me { "" } else { presence_mark(m.presence) }, if m.me { format!("you{}", org_suffix(&self.settings.borrow().org)) } else { m.label.clone() }, if m.leader { " (lead)" } else { "" }), "btn-label");
+                        l.set_hexpand(true);
+                        row.append(&l);
+                        if p.i_lead && !p.squads.is_empty() {
+                            let next = next_squad(&p.squads, m.squad);
+                            let a = self.act("SQUAD ▸", Cmd::AssignSquad(p.id, m.identity, next));
+                            a.set_tooltip_text(Some(&format!("move to {}", next.and_then(|id| p.squads.iter().find(|q| q.id == id)).map_or("no squad".to_owned(), |q| format!("squad {}", q.name)))));
+                            row.append(&a);
+                        }
+                        if p.i_lead && !m.me {
+                            row.append(&self.act("REMOVE", Cmd::Remove(p.id, m.identity)));
+                        }
+                        if !m.me {
+                            row.append(&self.block_button(m.identity));
+                        }
+                        b.append(&row);
                     }
-                    b.append(&row);
+                }
+                if p.i_lead {
+                    let target = self.squad_target.get().and_then(|id| p.squads.iter().find(|q| q.id == id));
+                    b.append(&label(&target.map_or("new squad: name it below (the leader splits the party into named squads)".to_owned(), |q| format!("rename squad {}", q.name)), "tile-note"));
+                    b.append(&self.field(5));
                 }
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 if p.i_lead {
@@ -648,18 +719,31 @@ impl Social {
                 }
                 row.append(&self.act("LEAVE", Cmd::Leave(p.id)));
                 b.append(&row);
+                let squad_only = self.squad_only.get() && p.my_squad.is_some();
+                if p.my_squad.is_some() {
+                    let t = button(&format!("{} my squad only", if squad_only { "■" } else { "□" }));
+                    t.set_tooltip_text(Some("presets, emotes and beacons go to your squad only (beacons then not to friends)"));
+                    let w = self.weak();
+                    t.connect_clicked(move |_| {
+                        if let Some(s) = w.upgrade() {
+                            s.squad_only.set(!s.squad_only.get());
+                            s.render();
+                        }
+                    });
+                    b.append(&t);
+                }
                 let presets = gtk::FlowBox::new();
                 presets.set_selection_mode(gtk::SelectionMode::None);
                 presets.set_max_children_per_line(6);
                 for (i, text) in PRESETS.iter().enumerate() {
-                    presets.insert(&self.act(text, Cmd::Preset(p.id, i as u16)), -1);
+                    presets.insert(&self.act(text, Cmd::Preset(p.id, i as u16, squad_only)), -1);
                 }
                 b.append(&presets);
                 let emotes = gtk::FlowBox::new();
                 emotes.set_selection_mode(gtk::SelectionMode::None);
                 emotes.set_max_children_per_line(6);
                 for (i, (name, _)) in sc_cockpit_social::payload::EMOTES.iter().enumerate() {
-                    emotes.insert(&self.act(name, Cmd::Emote(p.id, i as u16)), -1);
+                    emotes.insert(&self.act(name, Cmd::Emote(p.id, i as u16, squad_only)), -1);
                 }
                 b.append(&emotes);
             }
@@ -675,10 +759,11 @@ impl Social {
             b.append(&row);
         }
 
-        b.append(&label("BEACON (to friends and your party)", "section"));
+        let squad_only = self.squad_only.get() && v.parties.first().is_some_and(|p| p.my_squad.is_some());
+        b.append(&label(if squad_only { "BEACON (to your squad only)" } else { "BEACON (to friends and your party)" }, "section"));
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for (k, text) in BEACONS {
-            row.append(&self.act(text, Cmd::Beacon(*k)));
+            row.append(&self.act(text, Cmd::Beacon(*k, squad_only)));
         }
         b.append(&row);
         b.append(&label("RECEIVE BEACONS (all off until you switch a kind on)", "section"));
@@ -758,6 +843,19 @@ impl Social {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn squad_button_steps_through_the_squads_then_none() {
+        let sq = |id: u32, name: &str| SquadView { id, name: name.into() };
+        let squads = vec![sq(3, "Alpha"), sq(1, "Bravo")];
+        assert_eq!(next_squad(&squads, None), Some(3));
+        assert_eq!(next_squad(&squads, Some(3)), Some(1));
+        assert_eq!(next_squad(&squads, Some(1)), None);
+        assert_eq!(next_squad(&[], None), None);
+        assert_eq!(squad_heading(Some(&squads[0]), Some(3)), "SQUAD Alpha (yours)");
+        assert_eq!(squad_heading(Some(&squads[1]), Some(3)), "SQUAD Bravo");
+        assert_eq!(squad_heading(None, Some(3)), "NO SQUAD");
+    }
 
     #[test]
     fn friend_markers() {

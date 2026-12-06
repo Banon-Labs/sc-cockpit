@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::PartyId;
+use crate::{Key, PartyId};
 use crate::identity::Public;
 use crate::seal::SecretKey;
 
@@ -102,6 +102,53 @@ pub struct MemberStatus {
     pub away: Option<Away>,
 }
 
+/// Most squads in one party.
+pub const MAX_SQUADS: usize = 8;
+
+/// A named sub-group of a party, set by the leader (SPEC §8). `id` stays
+/// the same across renames; squad-only messages name it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Squad {
+    pub id: u32,
+    pub name: String,
+    /// Identity keys of the members in it.
+    pub members: Vec<Key>,
+}
+
+/// Clean squads from the leader (or before the leader sends them): names
+/// cleaned like display names, unnamed squads and repeated ids dropped, at
+/// most [`MAX_SQUADS`], members limited to `party` and to one squad each
+/// (the first that names them).
+pub fn clean_squads(squads: Vec<Squad>, party: &[Key]) -> Vec<Squad> {
+    let mut ids = Vec::new();
+    let mut placed: Vec<Key> = Vec::new();
+    let mut out = Vec::new();
+    for mut sq in squads {
+        sq.name = clean_name(&sq.name);
+        if sq.name.is_empty() || ids.contains(&sq.id) || out.len() == MAX_SQUADS {
+            continue;
+        }
+        ids.push(sq.id);
+        sq.members.retain(|m| {
+            let ok = party.contains(m) && !placed.contains(m);
+            if ok {
+                placed.push(*m);
+            }
+            ok
+        });
+        out.push(sq);
+    }
+    out
+}
+
+/// What can go to the sender's own squad only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Say {
+    Preset(u16),
+    Emote(u16),
+    Beacon { kind: BeaconKind },
+}
+
 /// To the whole party, sealed with the party key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PartyMsg {
@@ -110,6 +157,12 @@ pub enum PartyMsg {
     Preset(u16),
     Emote(u16),
     Beacon { kind: BeaconKind },
+    /// From the leader: every squad and who is in it (the whole list each
+    /// time). Taken only from the current leader.
+    Squads(Vec<Squad>),
+    /// For the sender's squad only. Every member can open it (one party
+    /// key); a member outside squad `squad`, or a sender not in it, drops it.
+    ToSquad { squad: u32, say: Say },
 }
 
 #[cfg(test)]
@@ -137,6 +190,21 @@ mod tests {
         assert_eq!(emote_text(0), Some("salutes o7"));
         assert_eq!(emote_text(EMOTES.len() as u16), None);
         let m = PartyMsg::Emote(1);
+        assert_eq!(postcard::from_bytes::<PartyMsg>(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
+    }
+
+    #[test]
+    fn squads_are_cleaned() {
+        let (a, b, c) = ([1; 32], [2; 32], [3; 32]);
+        let sq = |id, name: &str, members: Vec<Key>| Squad { id, name: name.into(), members };
+        let got = clean_squads(
+            vec![sq(1, " Al\u{200B}pha ", vec![a, b, b]), sq(2, "\u{202E}", vec![c]), sq(1, "Dup", vec![c]), sq(3, &"B".repeat(40), vec![b, c, [9; 32]])],
+            &[a, b, c],
+        );
+        assert_eq!(got, vec![sq(1, "Alpha", vec![a, b]), sq(3, &"B".repeat(MAX_NAME_CHARS), vec![c])], "one squad per member, names cleaned, strangers out");
+        let many: Vec<Squad> = (0..20).map(|i| sq(i, "x", vec![])).collect();
+        assert_eq!(clean_squads(many, &[]).len(), MAX_SQUADS);
+        let m = PartyMsg::ToSquad { squad: 4, say: Say::Beacon { kind: BeaconKind::Fuel } };
         assert_eq!(postcard::from_bytes::<PartyMsg>(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
     }
 

@@ -8,7 +8,7 @@ use sc_cockpit_relay::hub::Hub;
 use sc_cockpit_social::client::{Event, FriendStatus, Session};
 use sc_cockpit_social::codes;
 use sc_cockpit_social::identity::Identity;
-use sc_cockpit_social::payload::{Away, BeaconKind, Direct, MemberStatus, PartyMsg};
+use sc_cockpit_social::payload::{Away, BeaconKind, Direct, MemberStatus, PartyMsg, Say, Squad};
 use sc_cockpit_social::wire::ClientMsg;
 use sc_cockpit_social::{Key, PartyId};
 
@@ -75,6 +75,22 @@ impl Net {
         let before: Vec<PartyId> = self.s[&leader].parties.keys().copied().collect();
         self.send(leader, ClientMsg::CreateParty { open });
         *self.s[&leader].parties.keys().find(|p| !before.contains(p)).unwrap()
+    }
+
+    /// `leader` starts an open party and admits `who` in order.
+    fn party_of(&mut self, leader: Key, who: &[Key]) -> PartyId {
+        let party = self.party(leader, true);
+        let code = self.s[&leader].parties[&party].code.clone().unwrap();
+        for w in who {
+            self.send(*w, ClientMsg::JoinByCode { code: code.clone() });
+            self.send(leader, ClientMsg::Admit { party, member: *w });
+        }
+        party
+    }
+
+    /// Squad names and members as `who` holds them.
+    fn squads(&self, who: Key, party: PartyId) -> Vec<(String, Vec<Key>)> {
+        self.s[&who].parties[&party].squads.iter().map(|q| (q.name.clone(), q.members.clone())).collect()
     }
 
     fn sends(&mut self, from: Key, msgs: Vec<ClientMsg>) {
@@ -332,7 +348,7 @@ fn ask_to_join_a_private_party_and_answer_a_beacon() {
     let m = n.s[&a].to_friend(&d, &beacon).unwrap();
     n.send(a, m);
     let got = n.take(d);
-    assert!(got.contains(&Event::Beacon { from: a, party: Some(party), kind: BeaconKind::Medical }));
+    assert!(got.contains(&Event::Beacon { from: a, party: Some(party), kind: BeaconKind::Medical, squad: false }));
     let m = n.s[&d].ask_to_join(&a, &party);
     n.sends(d, m);
     assert!(n.take(a).iter().any(|e| matches!(e, Event::JoinRequest { from, .. } if from.identity == d)));
@@ -376,4 +392,149 @@ fn friends_of_members_skip_approval_only_when_the_leader_says_so() {
     assert!(!n.s[&e].parties.contains_key(&party));
     // A vouch from someone outside the party counts for nothing.
     assert!(n.s[&a].join_requests.iter().all(|j| j.friend_of.is_none()));
+}
+
+/// The leader's squads (SPEC §8), set up as Alpha {Ann, Ben} and Bravo {Cal}.
+fn alpha_bravo(n: &mut Net, a: Key, b: Key, c: Key, party: PartyId) -> (u32, u32) {
+    let m = n.s.get_mut(&a).unwrap().create_squad(&party, " Alpha\u{200B} ");
+    n.sends(a, m);
+    let m = n.s.get_mut(&a).unwrap().create_squad(&party, "Bravo");
+    n.sends(a, m);
+    let ids: Vec<u32> = n.s[&a].parties[&party].squads.iter().map(|q| q.id).collect();
+    let (alpha, bravo) = (ids[0], ids[1]);
+    for (who, sq) in [(a, alpha), (b, alpha), (c, bravo)] {
+        let m = n.s.get_mut(&a).unwrap().assign_squad(&party, &who, Some(sq));
+        n.sends(a, m);
+    }
+    (alpha, bravo)
+}
+
+#[test]
+fn squads_reach_members_late_joiners_and_follow_removals() {
+    let mut n = Net::new();
+    let (a, b, c, d) = (n.add("Ann"), n.add("Ben"), n.add("Cal"), n.add("Dan"));
+    let party = n.party_of(a, &[b, c]);
+    let (alpha, bravo) = alpha_bravo(&mut n, a, b, c, party);
+    let want = vec![("Alpha".to_owned(), vec![a, b]), ("Bravo".to_owned(), vec![c])];
+    assert_eq!(n.squads(a, party), want, "name cleaned like a display name");
+    for who in [b, c] {
+        assert_eq!(n.squads(who, party), want, "members hold the leader's squads");
+    }
+    assert!(n.take(b).contains(&Event::Squads(party)));
+
+    // Only the leader controls squads; a member's own list is not sent.
+    assert!(n.s.get_mut(&b).unwrap().create_squad(&party, "Charlie").is_empty());
+    assert!(n.s.get_mut(&b).unwrap().assign_squad(&party, &b, Some(bravo)).is_empty());
+    // A squad list from a member is ignored by the others.
+    let forged = n.s[&c].to_party(&party, &PartyMsg::Squads(vec![Squad { id: 9, name: "Mine".into(), members: vec![a, b, c] }])).unwrap();
+    n.send(c, forged);
+    assert_eq!(n.squads(b, party), want);
+    // An empty name changes nothing.
+    assert!(n.s.get_mut(&a).unwrap().rename_squad(&party, alpha, " \u{200B} ").is_empty());
+
+    // Moving a member takes them out of their old squad (at most one each).
+    let m = n.s.get_mut(&a).unwrap().assign_squad(&party, &b, Some(bravo));
+    n.sends(a, m);
+    assert_eq!(n.squads(c, party), vec![("Alpha".to_owned(), vec![a]), ("Bravo".to_owned(), vec![c, b])]);
+    let m = n.s.get_mut(&a).unwrap().assign_squad(&party, &b, None);
+    n.sends(a, m);
+    assert_eq!(n.squads(c, party), vec![("Alpha".to_owned(), vec![a]), ("Bravo".to_owned(), vec![c])], "unassigned is allowed");
+
+    // Dan joins later and gets the current squads with the key.
+    let code = n.s[&a].parties[&party].code.clone().unwrap();
+    n.send(d, ClientMsg::JoinByCode { code });
+    n.send(a, ClientMsg::Admit { party, member: d });
+    assert_eq!(n.squads(d, party), n.squads(a, party));
+
+    // Rename and remove reach everyone.
+    let m = n.s.get_mut(&a).unwrap().rename_squad(&party, bravo, "Bravo Two");
+    n.sends(a, m);
+    assert_eq!(n.squads(d, party)[1].0, "Bravo Two");
+
+    // Removing Cal takes him out of Bravo; the squads go out again on the new key.
+    n.send(a, ClientMsg::Remove { party, member: c, block: false });
+    assert_eq!(n.s[&d].parties[&party].epoch(), Some(2));
+    for who in [a, b, d] {
+        assert_eq!(n.squads(who, party), vec![("Alpha".to_owned(), vec![a]), ("Bravo Two".to_owned(), vec![])]);
+    }
+    let m = n.s.get_mut(&a).unwrap().remove_squad(&party, alpha);
+    n.sends(a, m);
+    assert_eq!(n.squads(d, party), vec![("Bravo Two".to_owned(), vec![])]);
+    assert!(n.s[&d].parties[&party].squad_of(&a).is_none());
+}
+
+#[test]
+fn a_member_back_in_contact_gets_squads_changed_meanwhile() {
+    let mut n = Net::new();
+    let (a, b, c) = (n.add("Ann"), n.add("Ben"), n.add("Cal"));
+    let party = n.party_of(a, &[b, c]);
+    alpha_bravo(&mut n, a, b, c, party);
+    let out = n.hub.disconnect(2, b, n.now);
+    n.route(out);
+    let m = n.s.get_mut(&a).unwrap().create_squad(&party, "Charlie");
+    n.sends(a, m);
+    assert_eq!(n.squads(b, party).len(), 2, "missed while offline");
+    let pub_b = n.s[&b].public();
+    let (out, _) = n.hub.connect(100, pub_b, true, n.now + Duration::from_secs(30));
+    n.route(out);
+    assert_eq!(n.squads(b, party), n.squads(a, party));
+}
+
+#[test]
+fn squad_only_messages_reach_the_squad_and_no_one_else() {
+    let mut n = Net::new();
+    let (a, b, c, d) = (n.add("Ann"), n.add("Ben"), n.add("Cal"), n.add("Dan"));
+    let party = n.party_of(a, &[b, c, d]);
+    let (alpha, _) = alpha_bravo(&mut n, a, b, c, party);
+    for k in [a, b, c, d] {
+        n.take(k);
+    }
+
+    // Ben (Alpha) to his squad: Ann (Alpha) gets it, marked; Cal (Bravo) and Dan (none) do not.
+    let m = n.s[&b].to_squad(&party, Say::Preset(2)).unwrap();
+    assert!(matches!(m, ClientMsg::ToParty { .. }), "an ordinary sealed party message to the relay");
+    n.send(b, m);
+    assert!(n.take(a).contains(&Event::Preset { party, from: b, index: 2, squad: true }));
+    assert!(n.take(c).is_empty() && n.take(d).is_empty());
+    for say in [Say::Emote(1), Say::Beacon { kind: BeaconKind::Mining }] {
+        let m = n.s[&b].to_squad(&party, say).unwrap();
+        n.send(b, m);
+    }
+    let got = n.take(a);
+    assert!(got.contains(&Event::Emote { party, from: b, index: 1, squad: true }));
+    assert!(got.contains(&Event::Beacon { from: b, party: Some(party), kind: BeaconKind::Mining, squad: true }));
+    assert!(n.take(c).is_empty() && n.take(d).is_empty());
+
+    // No squad, nothing to send to.
+    assert!(n.s[&d].to_squad(&party, Say::Preset(0)).is_none());
+    // A member outside Alpha naming Alpha is dropped: sender and receiver must both be in it.
+    let forged = n.s[&c].to_party(&party, &PartyMsg::ToSquad { squad: alpha, say: Say::Preset(1) }).unwrap();
+    n.send(c, forged);
+    assert!(n.take(a).is_empty() && n.take(b).is_empty());
+    // Party-wide is unchanged: everyone gets it, unmarked.
+    let m = n.s[&b].to_party(&party, &PartyMsg::Preset(0)).unwrap();
+    n.send(b, m);
+    for k in [a, c, d] {
+        assert!(n.take(k).contains(&Event::Preset { party, from: b, index: 0, squad: false }));
+    }
+}
+
+#[test]
+fn the_list_groups_my_squad_first_then_other_squads_then_no_squad() {
+    let mut n = Net::new();
+    let (a, b, c, d, e) = (n.add("Ann"), n.add("Ben"), n.add("Cal"), n.add("Dan"), n.add("Eve"));
+    let party = n.party_of(a, &[b, c, d, e]);
+    alpha_bravo(&mut n, a, b, c, party);
+    let m = n.s.get_mut(&a).unwrap().create_squad(&party, "Charlie");
+    n.sends(a, m);
+    let groups = |n: &Net, who: Key| -> Vec<(Option<String>, Vec<Key>)> {
+        n.s[&who].parties[&party].grouped(&who).into_iter().map(|(q, m)| (q.map(|q| q.name.clone()), m.iter().map(|p| p.identity).collect())).collect()
+    };
+    let s = |x: &str| Some(x.to_owned());
+    // Cal (Bravo): his squad first, then Alpha, then the empty Charlie, then the rest.
+    assert_eq!(groups(&n, c), vec![(s("Bravo"), vec![c]), (s("Alpha"), vec![a, b]), (s("Charlie"), vec![]), (None, vec![d, e])]);
+    // Ben (Alpha) sees Alpha first.
+    assert_eq!(groups(&n, b), vec![(s("Alpha"), vec![a, b]), (s("Bravo"), vec![c]), (s("Charlie"), vec![]), (None, vec![d, e])]);
+    // Dan (no squad): squads in the leader's order, then no squad.
+    assert_eq!(groups(&n, d), vec![(s("Alpha"), vec![a, b]), (s("Bravo"), vec![c]), (s("Charlie"), vec![]), (None, vec![d, e])]);
 }

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::identity::{Identity, Public};
-use crate::payload::{Away, BeaconKind, Direct, MemberStatus, PartyMsg, clean_name};
+use crate::payload::{Away, BeaconKind, Direct, MemberStatus, PartyMsg, Say, Squad, clean_name, clean_squads};
 use crate::seal::{self, SecretKey};
 use crate::wire::{ClientMsg, ServerMsg};
 use crate::{Key, PartyId};
@@ -52,6 +52,12 @@ pub struct PartyState {
     /// Leader's option: friends of members join without approval. Off by
     /// default; kept by the leader's app only.
     pub friends_skip: bool,
+    /// Named squads set by the leader (SPEC §8), in the leader's order. A
+    /// member is in at most one; anyone may be in none.
+    pub squads: Vec<Squad>,
+    /// Squads were ever set in this party: the leader then re-sends them to
+    /// newcomers and after a removal.
+    squads_shared: bool,
 }
 
 /// A join request waiting for the leader.
@@ -68,6 +74,24 @@ impl PartyState {
     pub fn epoch(&self) -> Option<u32> {
         self.keys.keys().next_back().copied()
     }
+    /// The squad `who` is in, if any.
+    pub fn squad_of(&self, who: &Key) -> Option<&Squad> {
+        self.squads.iter().find(|s| s.members.contains(who))
+    }
+
+    /// The members as a party list shows them to `me`: my squad first, then
+    /// the other squads in the leader's order, then the members in no squad
+    /// (`None`, always last). Every squad is listed, even an empty one;
+    /// within a group, members keep the party's order.
+    pub fn grouped(&self, me: &Key) -> Vec<(Option<&Squad>, Vec<Public>)> {
+        let mine = self.squad_of(me).map(|s| s.id);
+        let mut order: Vec<&Squad> = self.squads.iter().collect();
+        order.sort_by_key(|s| Some(s.id) != mine);
+        let mut out: Vec<(Option<&Squad>, Vec<Public>)> = order.into_iter().map(|s| (Some(s), self.members.iter().filter(|m| s.members.contains(&m.identity)).copied().collect())).collect();
+        out.push((None, self.members.iter().filter(|m| self.squad_of(&m.identity).is_none()).copied().collect()));
+        out
+    }
+
     fn add_key(&mut self, epoch: u32, key: SecretKey) {
         self.keys.insert(epoch, key);
         while self.keys.len() > 2 {
@@ -98,7 +122,8 @@ pub enum Event {
     AskToJoin { from: Key, party: PartyId },
     Invite { from: Key, party: PartyId, code: Option<String>, expires_s: u32 },
     /// `party`: the sender's party (the one it came through, for a party beacon).
-    Beacon { from: Key, party: Option<PartyId>, kind: BeaconKind },
+    /// `squad`: sent to the sender's squad (ours) only.
+    Beacon { from: Key, party: Option<PartyId>, kind: BeaconKind, squad: bool },
     PartyCreated(PartyId),
     JoinPending,
     NoSuchParty,
@@ -108,8 +133,11 @@ pub enum Event {
     PartyChanged(PartyId),
     PartyGone(PartyId),
     MemberStatus { party: PartyId, from: Key },
-    Preset { party: PartyId, from: Key, index: u16 },
-    Emote { party: PartyId, from: Key, index: u16 },
+    /// `squad`: sent to the sender's squad (ours) only.
+    Preset { party: PartyId, from: Key, index: u16, squad: bool },
+    Emote { party: PartyId, from: Key, index: u16, squad: bool },
+    /// The leader changed the squads.
+    Squads(PartyId),
     Undelivered(Key),
     Limited,
     Denied,
@@ -426,6 +454,85 @@ impl Session {
         Some(ClientMsg::ToParty { party: *party, epoch, blob: seal::seal(&p.keys[&epoch], &aad, &postcard::to_stdvec(m).ok()?) })
     }
 
+    /// Our squad in `party`, if we are in one.
+    pub fn my_squad(&self, party: &PartyId) -> Option<&Squad> {
+        self.parties.get(party)?.squad_of(&self.me.public().identity)
+    }
+
+    /// A preset, emote or beacon for our own squad only. `None` when we are
+    /// in no squad. It is sealed with the party key like any party message;
+    /// members outside the squad drop it.
+    pub fn to_squad(&self, party: &PartyId, say: Say) -> Option<ClientMsg> {
+        let squad = self.my_squad(party)?.id;
+        self.to_party(party, &PartyMsg::ToSquad { squad, say })
+    }
+
+    /// As leader: a new squad named `name` (cleaned like a display name).
+    /// Returns the squad list for the party; nothing when not the leader,
+    /// the name is empty, or the party has [`crate::payload::MAX_SQUADS`].
+    pub fn create_squad(&mut self, party: &PartyId, name: &str) -> Vec<ClientMsg> {
+        let name = clean_name(name);
+        if name.is_empty() {
+            return vec![];
+        }
+        self.edit_squads(party, |sq| {
+            let id = sq.iter().map(|s| s.id).max().map_or(1, |m| m.saturating_add(1));
+            sq.push(Squad { id, name, members: vec![] });
+        })
+    }
+
+    /// As leader: rename squad `id`. An empty name changes nothing.
+    pub fn rename_squad(&mut self, party: &PartyId, id: u32, name: &str) -> Vec<ClientMsg> {
+        let name = clean_name(name);
+        if name.is_empty() {
+            return vec![];
+        }
+        self.edit_squads(party, |sq| sq.iter_mut().filter(|s| s.id == id).for_each(|s| s.name = name.clone()))
+    }
+
+    /// As leader: remove squad `id`; its members are then in no squad.
+    pub fn remove_squad(&mut self, party: &PartyId, id: u32) -> Vec<ClientMsg> {
+        self.edit_squads(party, |sq| sq.retain(|s| s.id != id))
+    }
+
+    /// As leader: put `member` in squad `id`, or in none with `None`. A
+    /// member is in at most one squad, so this takes them out of any other.
+    pub fn assign_squad(&mut self, party: &PartyId, member: &Key, id: Option<u32>) -> Vec<ClientMsg> {
+        self.edit_squads(party, |sq| {
+            for s in sq.iter_mut() {
+                s.members.retain(|m| m != member);
+                if Some(s.id) == id {
+                    s.members.push(*member);
+                }
+            }
+        })
+    }
+
+    /// As leader: apply `edit` to the squads, clean the result, and send
+    /// the whole list to the party when it changed.
+    fn edit_squads(&mut self, party: &PartyId, edit: impl FnOnce(&mut Vec<Squad>)) -> Vec<ClientMsg> {
+        if !self.is_leader(party) {
+            return vec![];
+        }
+        let Some(p) = self.parties.get_mut(party) else { return vec![] };
+        let mut sq = p.squads.clone();
+        edit(&mut sq);
+        let members: Vec<Key> = p.members.iter().map(|m| m.identity).collect();
+        let sq = clean_squads(sq, &members);
+        if sq == p.squads {
+            return vec![];
+        }
+        p.squads = sq;
+        p.squads_shared = true;
+        self.send_squads(party)
+    }
+
+    /// The squad list to the party (sealed, on the newest epoch).
+    fn send_squads(&self, party: &PartyId) -> Vec<ClientMsg> {
+        let Some(p) = self.parties.get(party) else { return vec![] };
+        self.to_party(party, &PartyMsg::Squads(p.squads.clone())).into_iter().collect()
+    }
+
     fn is_leader(&self, party: &PartyId) -> bool {
         self.parties.get(party).and_then(|p| p.leader) == Some(self.me.public().identity)
     }
@@ -518,7 +625,7 @@ impl Session {
                             evs.push(Event::PartyChanged(party));
                         }
                     }
-                    Direct::Beacon { kind, party } if friend || in_party => evs.push(Event::Beacon { from: from.identity, party, kind }),
+                    Direct::Beacon { kind, party } if friend || in_party => evs.push(Event::Beacon { from: from.identity, party, kind, squad: false }),
                     Direct::AskToJoin { party } if friend && self.parties.contains_key(&party) => {
                         // A friend of ours asks to join a party we are in: we vouch for them.
                         if self.is_leader(&party) {
@@ -595,6 +702,10 @@ impl Session {
                 p.code = code;
                 p.offline = offline;
                 p.statuses.retain(|k, _| after.contains(k));
+                // Whoever left or was removed leaves their squad too.
+                for sq in &mut p.squads {
+                    sq.members.retain(|k| after.contains(k));
+                }
                 // Admitted (by us or by whoever leads now): no longer waiting.
                 self.join_requests.retain(|j| !(j.party == party && after.contains(&j.from.identity)));
                 let leader_now = leader == me;
@@ -602,12 +713,19 @@ impl Session {
                     if before.difference(&after).next().is_some() {
                         // Someone left or was removed: they must not read what comes next.
                         msgs.extend(self.roll_key(party));
+                        if self.parties[&party].squads_shared {
+                            msgs.extend(self.send_squads(&party));
+                        }
                     } else {
                         let p = &self.parties[&party];
                         if let Some(epoch) = p.epoch() {
                             let key = p.keys[&epoch].clone();
                             let newcomers: Vec<Public> = p.members.iter().filter(|m| !before.contains(&m.identity) || returned.contains(&m.identity)).copied().collect();
                             msgs.extend(newcomers.iter().filter_map(|m| self.direct(m, &Direct::PartyKey { party, epoch, key: key.clone() })));
+                            // Newcomers (and members back in contact) get the squads after the key.
+                            if !newcomers.is_empty() && p.squads_shared {
+                                msgs.extend(self.send_squads(&party));
+                            }
                         }
                     }
                 } else if leader_now && self.parties[&party].epoch().is_none() {
@@ -633,10 +751,22 @@ impl Session {
                         p.statuses.insert(from, s);
                         evs.push(Event::MemberStatus { party, from });
                     }
-                    Ok(PartyMsg::Preset(index)) => evs.push(Event::Preset { party, from, index }),
-                    Ok(PartyMsg::Emote(index)) => evs.push(Event::Emote { party, from, index }),
-                    Ok(PartyMsg::Beacon { kind }) => evs.push(Event::Beacon { from, party: Some(party), kind }),
-                    Err(_) => {}
+                    Ok(PartyMsg::Preset(index)) => evs.push(Event::Preset { party, from, index, squad: false }),
+                    Ok(PartyMsg::Emote(index)) => evs.push(Event::Emote { party, from, index, squad: false }),
+                    Ok(PartyMsg::Beacon { kind }) => evs.push(Event::Beacon { from, party: Some(party), kind, squad: false }),
+                    Ok(PartyMsg::Squads(sq)) if p.leader == Some(from) => {
+                        let members: Vec<Key> = p.members.iter().map(|m| m.identity).collect();
+                        p.squads = clean_squads(sq, &members);
+                        p.squads_shared = true;
+                        evs.push(Event::Squads(party));
+                    }
+                    // Only when both the sender and we are in that squad.
+                    Ok(PartyMsg::ToSquad { squad, say }) if p.squad_of(&me).is_some_and(|s| s.id == squad && s.members.contains(&from)) => evs.push(match say {
+                        Say::Preset(index) => Event::Preset { party, from, index, squad: true },
+                        Say::Emote(index) => Event::Emote { party, from, index, squad: true },
+                        Say::Beacon { kind } => Event::Beacon { from, party: Some(party), kind, squad: true },
+                    }),
+                    Ok(_) | Err(_) => {}
                 }
             }
             ServerMsg::Limited => evs.push(Event::Limited),
