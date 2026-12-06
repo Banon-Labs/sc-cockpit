@@ -81,6 +81,26 @@ impl Identity {
         }
     }
 
+    /// Write a seed brought over by a transfer code, mode 0600. Without
+    /// `replace`, an existing identity file is not touched.
+    pub fn store_seed(path: &Path, seed: &[u8; 32], replace: bool) -> std::io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        if !replace {
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+            f.write_all(seed)?;
+            return f.sync_all();
+        }
+        let tmp = path.with_extension("new");
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        f.write_all(seed)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    }
+
     /// The `Hello` signature over the server's challenge.
     pub fn sign_hello(&self, nonce: &[u8; 32]) -> Vec<u8> {
         self.signing.sign(&hello_message(nonce, &self.public().sealing)).to_bytes().to_vec()

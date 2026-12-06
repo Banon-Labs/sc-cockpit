@@ -146,11 +146,16 @@ pub fn friends_path(data_home: &Path) -> PathBuf {
 }
 
 pub fn load_friends(path: &Path) -> Result<SocialData, String> {
-    let f: FriendsFile = match std::fs::read_to_string(path) {
-        Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => FriendsFile::default(),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
+    match std::fs::read_to_string(path) {
+        Ok(t) => parse_friends(&t).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SocialData::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The friends file's text.
+pub fn parse_friends(text: &str) -> Result<SocialData, String> {
+    let f: FriendsFile = toml::from_str(text).map_err(|e| e.to_string())?;
     Ok(SocialData {
         friends: f
             .friends

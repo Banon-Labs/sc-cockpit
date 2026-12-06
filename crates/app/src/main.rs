@@ -22,6 +22,7 @@ mod social_net;
 mod status;
 mod telemetry_cmd;
 mod textfield;
+mod transfer_cmd;
 mod ui;
 
 use std::path::PathBuf;
@@ -154,6 +155,11 @@ fn main() -> glib::ExitCode {
     }
     if args.report {
         return report_cmd::run();
+    }
+    match &args.transfer {
+        Some(args::TransferCmd::Export(f)) => return transfer_cmd::run_export(f),
+        Some(args::TransferCmd::Import { file, code, force }) => return transfer_cmd::run_import(file, code, *force),
+        None => {}
     }
     // The dashboard run keeps a log and leaves a local report on a panic (SPEC §9).
     if let Some(dir) = report_cmd::data_dir() {

@@ -21,7 +21,13 @@ client side and the shared types, `crates/relay` the server.
   1/I). Input is upper-cased; `0`, `O` read as invalid, not guessed.
 - **Transfer code**: the seed and the friend list, sealed with a key from a
   random 10-character code the user copies to the new install. Not relay
-  traffic: the user moves the file.
+  traffic: the user moves the file. `sc-cockpit --transfer-export FILE`
+  writes it and prints the code; `sc-cockpit --transfer-import FILE --code
+  CODE` installs it (a different identity already there is replaced only
+  with `--force`). File: `"sc-cockpit transfer v1\n" || rounds (u32 LE) ||
+  salt (16 bytes) || sealed`, sealed as under "Sealing" with the magic line
+  as associated data and the key PBKDF2-HMAC-SHA256(code, salt, rounds),
+  300 000 rounds (the code has only 50 bits).
 
 ## Transport
 
