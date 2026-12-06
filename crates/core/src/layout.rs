@@ -1,5 +1,5 @@
 //! The dashboard's own layout settings (SPEC §6): which panels are popped out
-//! and to which corner, hidden or collapsed, which status tiles show in what
+//! and where (a corner, or a strip along a monitor edge), hidden or collapsed, which status tiles show in what
 //! order, and how long the click lock stays open. Stored as TOML
 //! in `$XDG_CONFIG_HOME/sc-cockpit/layout.toml`; a missing file means defaults.
 
@@ -9,37 +9,89 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Where a surface sits on its monitor: in a corner, or as a strip along one
+/// edge (anchored to that edge and both edges beside it, so it spans the
+/// monitor's width or height).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
-pub enum Corner {
+pub enum Anchor {
     TopLeft,
+    Top,
     TopRight,
-    BottomLeft,
+    Right,
     #[default]
     BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
 }
 
-impl Corner {
-    pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomRight, Corner::BottomLeft];
+/// Which monitor edges a surface is anchored to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Edges {
+    pub top: bool,
+    pub bottom: bool,
+    pub left: bool,
+    pub right: bool,
+}
 
-    /// The next corner clockwise.
-    pub fn next(self) -> Corner {
+impl Anchor {
+    /// Clockwise from the top left.
+    pub const ALL: [Anchor; 8] = [Anchor::TopLeft, Anchor::Top, Anchor::TopRight, Anchor::Right, Anchor::BottomRight, Anchor::Bottom, Anchor::BottomLeft, Anchor::Left];
+
+    /// The next place clockwise.
+    pub fn next(self) -> Anchor {
         let i = Self::ALL.iter().position(|c| *c == self).unwrap_or(0);
         Self::ALL[(i + 1) % Self::ALL.len()]
     }
-    pub fn top(self) -> bool {
-        matches!(self, Corner::TopLeft | Corner::TopRight)
+
+    pub fn edges(self) -> Edges {
+        let e = |top, bottom, left, right| Edges { top, bottom, left, right };
+        match self {
+            Anchor::TopLeft => e(true, false, true, false),
+            Anchor::TopRight => e(true, false, false, true),
+            Anchor::BottomLeft => e(false, true, true, false),
+            Anchor::BottomRight => e(false, true, false, true),
+            Anchor::Top => e(true, false, true, true),
+            Anchor::Bottom => e(false, true, true, true),
+            Anchor::Left => e(true, true, true, false),
+            Anchor::Right => e(true, true, false, true),
+        }
     }
-    pub fn left(self) -> bool {
-        matches!(self, Corner::TopLeft | Corner::BottomLeft)
-    }
+
     pub fn name(self) -> &'static str {
         match self {
-            Corner::TopLeft => "top left",
-            Corner::TopRight => "top right",
-            Corner::BottomLeft => "bottom left",
-            Corner::BottomRight => "bottom right",
+            Anchor::TopLeft => "top left corner",
+            Anchor::TopRight => "top right corner",
+            Anchor::BottomLeft => "bottom left corner",
+            Anchor::BottomRight => "bottom right corner",
+            Anchor::Top => "top edge",
+            Anchor::Bottom => "bottom edge",
+            Anchor::Left => "left edge",
+            Anchor::Right => "right edge",
         }
+    }
+
+    /// The command-line spelling (`top-left`, `top`, ...).
+    pub fn parse(s: &str) -> Option<Anchor> {
+        Self::ALL.into_iter().find(|a| a.key() == s)
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Anchor::TopLeft => "top-left",
+            Anchor::TopRight => "top-right",
+            Anchor::BottomLeft => "bottom-left",
+            Anchor::BottomRight => "bottom-right",
+            Anchor::Top => "top",
+            Anchor::Bottom => "bottom",
+            Anchor::Left => "left",
+            Anchor::Right => "right",
+        }
+    }
+
+    pub fn is_corner(self) -> bool {
+        matches!(self, Anchor::TopLeft | Anchor::TopRight | Anchor::BottomLeft | Anchor::BottomRight)
     }
 }
 
@@ -47,8 +99,10 @@ impl Corner {
 pub struct PanelState {
     #[serde(default)]
     pub popped: bool,
-    #[serde(default)]
-    pub corner: Corner,
+    /// Where it sits when popped out. Saved as `corner` (the name from before
+    /// edges were added), so older files still load.
+    #[serde(default, rename = "corner")]
+    pub anchor: Anchor,
     /// The user hid the panel; RESET LAYOUT (or SHOW HIDDEN) brings it back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -199,18 +253,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn corners_cycle() {
-        let mut c = Corner::TopLeft;
+    fn anchors_cycle_and_edges() {
+        let mut c = Anchor::TopLeft;
         let mut seen = vec![c];
-        for _ in 0..3 {
+        for _ in 0..7 {
             c = c.next();
             seen.push(c);
         }
-        assert_eq!(c.next(), Corner::TopLeft);
+        assert_eq!(c.next(), Anchor::TopLeft);
         seen.sort_by_key(|c| c.name());
         seen.dedup();
-        assert_eq!(seen.len(), 4);
-        assert!(Corner::TopRight.top() && !Corner::TopRight.left());
+        assert_eq!(seen.len(), 8);
+        let tr = Anchor::TopRight.edges();
+        assert!(tr.top && tr.right && !tr.bottom && !tr.left);
+        // An edge strip spans the edge: anchored to it and both sides.
+        assert_eq!(Anchor::Top.edges(), Edges { top: true, bottom: false, left: true, right: true });
+        assert_eq!(Anchor::Left.edges(), Edges { top: true, bottom: true, left: true, right: false });
+        for a in Anchor::ALL {
+            assert_eq!(Anchor::parse(a.key()), Some(a));
+            let n = [a.edges().top, a.edges().bottom, a.edges().left, a.edges().right].iter().filter(|x| **x).count();
+            assert_eq!(n, if a.is_corner() { 2 } else { 3 }, "{a:?}");
+        }
+        assert_eq!(Anchor::parse("middle"), None);
     }
 
     #[test]
@@ -254,7 +318,8 @@ mod tests {
         assert_eq!(Layout::load(&path).unwrap(), Layout::default());
 
         let mut l = Layout::default();
-        l.set_panel("controls", PanelState { popped: true, corner: Corner::TopLeft, ..PanelState::default() });
+        l.set_panel("controls", PanelState { popped: true, anchor: Anchor::TopLeft, ..PanelState::default() });
+        l.set_panel("status", PanelState { popped: true, anchor: Anchor::Bottom, ..PanelState::default() });
         l.set_panel("ship", PanelState { hidden: true, ..PanelState::default() });
         l.set_panel("social", PanelState { collapsed: true, ..PanelState::default() });
         assert_eq!(l.hidden_panels(), vec!["ship".to_owned()]);
@@ -267,12 +332,13 @@ mod tests {
         let back = Layout::load(&path).unwrap();
         assert_eq!(back, l);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("top-left"));
+        assert!(text.contains("corner = \"top-left\"") && text.contains("corner = \"bottom\""), "{text}");
         assert!(text.contains("hidden = true") && text.contains("collapsed = true"), "{text}");
         assert!(!text.contains("hidden = false"), "{text}");
 
         // Back to defaults removes the file.
         l.set_panel("controls", PanelState::default());
+        l.set_panel("status", PanelState::default());
         l.set_panel("ship", PanelState::default());
         l.set_panel("social", PanelState::default());
         l.unlock_seconds = DEFAULT_UNLOCK_SECONDS;
@@ -285,7 +351,7 @@ mod tests {
         std::fs::write(&path, "[panels.flight]\npopped = true\n").unwrap();
         let p = Layout::load(&path).unwrap();
         assert_eq!(p.unlock_seconds, DEFAULT_UNLOCK_SECONDS);
-        assert_eq!(p.panel("flight"), PanelState { popped: true, corner: Corner::BottomRight, ..PanelState::default() });
+        assert_eq!(p.panel("flight"), PanelState { popped: true, anchor: Anchor::BottomRight, ..PanelState::default() });
         assert!(!p.panel("flight").hidden);
         std::fs::write(&path, "panels = 3").unwrap();
         assert!(Layout::load(&path).is_err());

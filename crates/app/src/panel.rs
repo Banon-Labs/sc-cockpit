@@ -1,5 +1,5 @@
 //! Panels that pop out of the dashboard into their own no-focus layer
-//! surface in a monitor corner, and dock back (SPEC §6). The user can hide a
+//! surface in a monitor corner or along an edge, and dock back (SPEC §6). The user can hide a
 //! panel (RESET LAYOUT or SHOW HIDDEN brings it back), and fold one made
 //! collapsible to its header. Popping out is only
 //! offered with layer-shell: an ordinary window would take keyboard focus from
@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use sc_cockpit_core::layout::{Corner, Layout, PanelState};
+use sc_cockpit_core::layout::{Anchor, Layout, PanelState};
 
 /// Gap between a popped-out panel and the monitor edges: none, so the panel
 /// sits flush (SPEC §10). With focus following the mouse, a gap over another
@@ -74,11 +74,13 @@ fn small_button(text: &str, tip: &str) -> gtk::Button {
     b
 }
 
-fn anchor(w: &gtk::Window, c: Corner) {
-    w.set_anchor(Edge::Top, c.top());
-    w.set_anchor(Edge::Bottom, !c.top());
-    w.set_anchor(Edge::Left, c.left());
-    w.set_anchor(Edge::Right, !c.left());
+/// Anchor a layer surface to the edges `a` names.
+pub fn anchor(w: &gtk::Window, a: Anchor) {
+    let e = a.edges();
+    w.set_anchor(Edge::Top, e.top);
+    w.set_anchor(Edge::Bottom, e.bottom);
+    w.set_anchor(Edge::Left, e.left);
+    w.set_anchor(Edge::Right, e.right);
 }
 
 impl Panel {
@@ -96,10 +98,10 @@ impl Panel {
         if let Some(e) = extra {
             header.append(e);
         }
-        let move_btn = small_button("MOVE", "move this panel to the next corner");
+        let move_btn = small_button("MOVE", "move this panel to the next corner or edge");
         move_btn.set_visible(false);
         header.append(&move_btn);
-        let pop_btn = small_button("POP OUT", "show this panel on its own in a corner of the monitor");
+        let pop_btn = small_button("POP OUT", "show this panel on its own in a corner or along an edge of the monitor");
         if !shell.layer_ok {
             pop_btn.set_sensitive(false);
             pop_btn.set_tooltip_text(Some("needs layer-shell: an ordinary window would take focus from the game"));
@@ -161,7 +163,7 @@ impl Panel {
         let w = Rc::downgrade(&p);
         p.move_btn.connect_clicked(move |_| {
             if let Some(p) = w.upgrade() {
-                p.next_corner();
+                p.next_place();
             }
         });
         p
@@ -219,7 +221,7 @@ impl Panel {
         if !self.shell.layer_ok || self.window.borrow().is_some() {
             return;
         }
-        let corner = self.state().corner;
+        let place = self.state().anchor;
         let win = gtk::Window::builder().application(&self.shell.app).title(self.title).build();
         win.init_layer_shell();
         win.set_namespace(Some("sc-cockpit-panel"));
@@ -231,7 +233,7 @@ impl Panel {
         for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
             win.set_margin(e, MARGIN);
         }
-        anchor(&win, corner);
+        anchor(&win, place);
         self.slot.remove(&self.frame);
         self.slot.set_visible(false);
         let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -245,8 +247,8 @@ impl Panel {
         self.pop_btn.set_label("DOCK");
         self.pop_btn.set_tooltip_text(Some("put this panel back in the dashboard"));
         self.move_btn.set_visible(true);
-        self.move_btn.set_tooltip_text(Some(&format!("now {}; click for the next corner", corner.name())));
-        self.set_state(PanelState { popped: true, corner, ..self.state() });
+        self.move_btn.set_tooltip_text(Some(&format!("now {}; click for the next place", place.name())));
+        self.set_state(PanelState { popped: true, anchor: place, ..self.state() });
     }
 
     pub fn dock(&self) {
@@ -258,18 +260,19 @@ impl Panel {
         self.slot.append(&self.frame);
         self.slot.set_visible(self.visible());
         self.pop_btn.set_label("POP OUT");
-        self.pop_btn.set_tooltip_text(Some("show this panel on its own in a corner of the monitor"));
+        self.pop_btn.set_tooltip_text(Some("show this panel on its own in a corner or along an edge of the monitor"));
         self.move_btn.set_visible(false);
         self.set_state(PanelState { popped: false, ..self.state() });
     }
 
-    fn next_corner(&self) {
-        let corner = self.state().corner.next();
+    /// Clockwise through the four corners and the four edges.
+    fn next_place(&self) {
+        let place = self.state().anchor.next();
         if let Some(win) = self.window.borrow().as_ref() {
-            anchor(win, corner);
+            anchor(win, place);
         }
-        self.move_btn.set_tooltip_text(Some(&format!("now {}; click for the next corner", corner.name())));
-        self.set_state(PanelState { popped: self.window.borrow().is_some(), corner, ..self.state() });
+        self.move_btn.set_tooltip_text(Some(&format!("now {}; click for the next place", place.name())));
+        self.set_state(PanelState { popped: self.window.borrow().is_some(), anchor: place, ..self.state() });
     }
 
     /// Show or hide the panel, docked or popped out, keeping its place.

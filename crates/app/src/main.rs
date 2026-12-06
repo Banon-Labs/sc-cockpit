@@ -84,9 +84,8 @@ fn place(window: &gtk::Window, args: &Args) -> Result<(), String> {
                 window.set_anchor(e, true);
             }
         }
-        Placement::Corner { top, left, margin } => {
-            window.set_anchor(if top { Edge::Top } else { Edge::Bottom }, true);
-            window.set_anchor(if left { Edge::Left } else { Edge::Right }, true);
+        Placement::Anchored { anchor, margin } => {
+            panel::anchor(window, anchor);
             for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
                 window.set_margin(e, margin);
             }
@@ -189,7 +188,7 @@ fn main() -> glib::ExitCode {
         ui::load_css();
         let window = gtk::ApplicationWindow::builder().application(app).title("Cockpit").build();
         let mut placement_note = place(window.upcast_ref(), &args).err();
-        if placement_note.is_none() && matches!(args.placement, Placement::Corner { .. }) && focus::follow_mouse_on() {
+        if placement_note.is_none() && matches!(args.placement, Placement::Anchored { .. }) && focus::follow_mouse_on() {
             placement_note = Some(
                 "focus follows the mouse here (Hyprland follow_mouse = 1): move the pointer straight from the game onto this panel; crossing another window gives it focus and the buttons will refuse to send. Filling a monitor, or follow_mouse = 2, avoids this".into(),
             );
