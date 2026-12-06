@@ -27,6 +27,9 @@ pub struct SocialSettings {
     pub hide_server: bool,
     #[serde(default)]
     pub appear_offline: bool,
+    /// The user's own org tag, shown beside their name on this install only.
+    #[serde(default)]
+    pub org: String,
     /// Which beacon categories to receive; all off by default (SPEC §8).
     #[serde(default)]
     pub receive: BeaconReceive,
@@ -116,6 +119,9 @@ struct FriendsFile {
 #[derive(Serialize, Deserialize)]
 struct StoredFriend {
     name: String,
+    /// Local org tag; never sent.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    org: String,
     identity: String,
     sealing: String,
 }
@@ -149,7 +155,7 @@ pub fn load_friends(path: &Path) -> Result<SocialData, String> {
         friends: f
             .friends
             .into_iter()
-            .filter_map(|s| Some(Friend { name: s.name, public: sc_cockpit_social::identity::Public { identity: unhex(&s.identity)?, sealing: unhex(&s.sealing)? } }))
+            .filter_map(|s| Some(Friend { name: s.name, org: sc_cockpit_social::client::clean_org(&s.org), public: sc_cockpit_social::identity::Public { identity: unhex(&s.identity)?, sealing: unhex(&s.sealing)? } }))
             .collect(),
         blocked: f.blocked.iter().filter_map(|h| unhex(h)).collect(),
     })
@@ -159,7 +165,7 @@ pub fn save_friends(path: &Path, data: &SocialData) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let file = FriendsFile {
         blocked: data.blocked.iter().map(hex).collect(),
-        friends: data.friends.iter().map(|f| StoredFriend { name: f.name.clone(), identity: hex(&f.public.identity), sealing: hex(&f.public.sealing) }).collect(),
+        friends: data.friends.iter().map(|f| StoredFriend { name: f.name.clone(), org: f.org.clone(), identity: hex(&f.public.identity), sealing: hex(&f.public.sealing) }).collect(),
     };
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -195,7 +201,7 @@ mod tests {
         assert!(!s2.receive.wants(BeaconKind::Fuel));
         let fp = friends_path(&dir);
         assert_eq!(load_friends(&fp).unwrap(), SocialData::default());
-        let f = SocialData { friends: vec![Friend { name: "Ben".into(), public: Identity::generate().public() }], blocked: vec![Identity::generate().public().identity] };
+        let f = SocialData { friends: vec![Friend { name: "Ben".into(), org: "TEST".into(), public: Identity::generate().public() }], blocked: vec![Identity::generate().public().identity] };
         save_friends(&fp, &f).unwrap();
         assert_eq!(load_friends(&fp).unwrap(), f);
         use std::os::unix::fs::PermissionsExt;

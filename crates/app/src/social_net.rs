@@ -28,6 +28,8 @@ pub enum Cmd {
     /// Block locally: hide them and drop the friendship (SPEC §8).
     Block(Key),
     Unblock(Key),
+    /// A friend's local org tag (empty clears it); never sent.
+    SetOrg(Key, String),
     CreateParty { open: bool },
     Join(String),
     Admit(PartyId, Key),
@@ -114,9 +116,11 @@ struct Ui {
 fn label(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>, k: &Key) -> String {
     let tag = codes::tag(k);
     let name = statuses.map(|s| s.name.clone()).filter(|n| !n.is_empty()).or_else(|| friends.get(k).map(|f| f.name.clone()));
+    // The org tag is the user's own local note about a friend.
+    let org = friends.get(k).map(|f| f.org.as_str()).filter(|o| !o.is_empty()).map(|o| format!(" [{o}]")).unwrap_or_default();
     match name {
-        Some(n) => format!("{n} #{tag}"),
-        None => format!("#{tag}"),
+        Some(n) => format!("{n}{org} #{tag}"),
+        None => format!("#{tag}{org}"),
     }
 }
 
@@ -360,6 +364,11 @@ async fn session(
                         ui.join_requests.retain(|(_, f)| f.identity != k);
                         save(s, friends_path);
                     }
+                    Cmd::SetOrg(k, org) => {
+                        if s.set_org(&k, &org) {
+                            save(s, friends_path);
+                        }
+                    }
                     Cmd::Unblock(k) => {
                         s.unblock(&k);
                         save(s, friends_path);
@@ -437,6 +446,16 @@ mod tests {
         assert_eq!(preset_notice(&BTreeMap::new(), Some(&st), &k, 2), Some(format!("Ann #{tag}: Ready")));
         assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 0), Some(format!("#{tag}: On my way")));
         assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 999), None, "unknown index is dropped, not shown as a number");
+    }
+
+    #[test]
+    fn org_tag_shows_beside_a_friend() {
+        let p = Identity::generate().public();
+        let mut friends = BTreeMap::new();
+        friends.insert(p.identity, Friend { public: p, name: "Ben".into(), org: "TEST".into() });
+        assert_eq!(label(&friends, None, &p.identity), format!("Ben [TEST] #{}", codes::tag(&p.identity)));
+        friends.get_mut(&p.identity).unwrap().org.clear();
+        assert_eq!(label(&friends, None, &p.identity), format!("Ben #{}", codes::tag(&p.identity)));
     }
 
     #[test]

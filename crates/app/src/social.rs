@@ -32,7 +32,9 @@ pub struct Social {
     last_status: Cell<Option<Instant>>,
     /// The game server (shard) from `Game.log` while the game runs.
     server: RefCell<Option<String>>,
-    me:RefCell<std::rc::Weak<Social>>,
+    /// Whose org tag the org field sets: a friend, or `None` for the user's own.
+    org_target: RefCell<Option<sc_cockpit_social::Key>>,
+    me: RefCell<std::rc::Weak<Social>>,
     /// Built once: their text survives re-rendering.
     fields: RefCell<Vec<Rc<TextField>>>,
 }
@@ -50,6 +52,11 @@ fn button(text: &str) -> gtk::Button {
     b.add_css_class("hdr-btn");
     b.set_focus_on_click(false);
     b
+}
+
+/// " [ORG]" for a non-empty local org tag.
+fn org_suffix(org: &str) -> String {
+    if org.is_empty() { String::new() } else { format!(" [{org}]") }
 }
 
 fn clear(b: &gtk::Box) {
@@ -122,6 +129,7 @@ impl Social {
             note: RefCell::new(note),
             last_status: Cell::new(None),
             server: RefCell::new(None),
+            org_target: RefCell::new(None),
             me: RefCell::new(std::rc::Weak::new()),
             fields: RefCell::new(Vec::new()),
         });
@@ -165,7 +173,20 @@ impl Social {
                 s.send(Cmd::AddFriend(t));
             }
         });
-        *self.fields.borrow_mut() = vec![name, relay, join, friend];
+        let w = self.weak();
+        let org = TextField::new("org tag (local only, not verified; empty clears)", "SET ORG", move |t| {
+            if let Some(s) = w.upgrade() {
+                match s.org_target.borrow_mut().take() {
+                    Some(friend) => s.send(Cmd::SetOrg(friend, t)),
+                    None => {
+                        s.settings.borrow_mut().org = sc_cockpit_social::client::clean_org(&t);
+                        s.save();
+                    }
+                }
+                s.render();
+            }
+        });
+        *self.fields.borrow_mut() = vec![name, relay, join, friend, org];
     }
 
     fn field(&self, i: usize) -> gtk::Box {
@@ -391,8 +412,30 @@ impl Social {
         switches.append(&self.toggle("hide location", st.hide_location, "send only the star system to your party", |s| s.hide_location = !s.hide_location));
         switches.append(&self.toggle("hide game server", st.hide_server, "do not send your game server to your party", |s| s.hide_server = !s.hide_server));
         b.append(&switches);
-        b.append(&label(&format!("display name: {}", if st.name.is_empty() { "(not set)" } else { &st.name }), "btn-label"));
+        b.append(&label(&format!("display name: {}{}", if st.name.is_empty() { "(not set)" } else { &st.name }, org_suffix(&st.org)), "btn-label"));
         b.append(&self.field(0));
+        let target = *self.org_target.borrow();
+        let whose = match (target, self.view.borrow().as_ref()) {
+            (Some(k), Some(v)) => v.friends.iter().find(|(f, _)| f.public.identity == k).map(|(f, _)| format!("org tag for {} #{}", f.name, sc_cockpit_social::codes::tag(&k))),
+            _ => None,
+        };
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let l = label(&whose.clone().unwrap_or_else(|| "your org tag (shown on this install only; ORG on a friend tags them)".into()), "tile-note");
+        l.set_hexpand(true);
+        row.append(&l);
+        if whose.is_some() {
+            let w = self.weak();
+            let back = button("MINE");
+            back.connect_clicked(move |_| {
+                if let Some(s) = w.upgrade() {
+                    s.org_target.borrow_mut().take();
+                    s.render();
+                }
+            });
+            row.append(&back);
+        }
+        b.append(&row);
+        b.append(&self.field(4));
         if self.relay_override.is_none() {
             b.append(&label(&format!("relay: {}", if st.relay.is_empty() { "(none: no host yet)" } else { &st.relay }), "tile-note"));
             b.append(&self.field(1));
@@ -421,7 +464,7 @@ impl Social {
                 for m in &p.members {
                     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                     let st = if m.me { String::new() } else { m.status.as_ref().map(status_line).unwrap_or_else(|| "no status yet".into()) };
-                    let l = label(&format!("{}{}  {st}", m.label, if m.leader { " (lead)" } else { "" }), "btn-label");
+                    let l = label(&format!("{}{}  {st}", if m.me { format!("you{}", org_suffix(&self.settings.borrow().org)) } else { m.label.clone() }, if m.leader { " (lead)" } else { "" }), "btn-label");
                     l.set_hexpand(true);
                     row.append(&l);
                     if p.i_lead && !m.me {
@@ -490,12 +533,22 @@ impl Social {
         let party = v.parties.first().filter(|p| p.code.is_some() || p.i_lead).map(|p| p.id);
         for (f, online) in &v.friends {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let l = label(&format!("{} {} #{}", if *online { "●" } else { "○" }, f.name, sc_cockpit_social::codes::tag(&f.public.identity)), "btn-label");
+            let l = label(&format!("{} {}{} #{}", if *online { "●" } else { "○" }, f.name, org_suffix(&f.org), sc_cockpit_social::codes::tag(&f.public.identity)), "btn-label");
             l.set_hexpand(true);
             row.append(&l);
             if let (Some(p), true) = (party, *online) {
                 row.append(&self.act("INVITE", Cmd::Invite(f.public.identity, p)));
             }
+            let (w, k) = (self.weak(), f.public.identity);
+            let org = button("ORG");
+            org.set_tooltip_text(Some("give this friend a local org tag with the org field above"));
+            org.connect_clicked(move |_| {
+                if let Some(s) = w.upgrade() {
+                    *s.org_target.borrow_mut() = Some(k);
+                    s.render();
+                }
+            });
+            row.append(&org);
             row.append(&self.act("UNFRIEND", Cmd::Unfriend(f.public.identity)));
             row.append(&self.block_button(f.public.identity));
             b.append(&row);

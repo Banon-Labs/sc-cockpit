@@ -24,6 +24,19 @@ use crate::{Key, PartyId};
 pub struct Friend {
     pub public: Public,
     pub name: String,
+    /// An "org" tag the user gave this friend on this install. Local only:
+    /// never sent, not verified (SPEC §8). Empty when none.
+    #[serde(default)]
+    pub org: String,
+}
+
+/// Longest org tag, in characters.
+pub const MAX_ORG_CHARS: usize = 10;
+
+/// Clean an org tag like a name (no control or invisible characters),
+/// upper-cased, at most [`MAX_ORG_CHARS`] characters.
+pub fn clean_org(org: &str) -> String {
+    clean_name(org).to_uppercase().chars().take(MAX_ORG_CHARS).collect()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -165,7 +178,7 @@ impl Session {
 
     pub fn accept_friend(&mut self, who: &Key) -> Out {
         let Some((public, name)) = self.requests.remove(who) else { return (vec![], vec![]) };
-        let f = Friend { public, name };
+        let f = Friend { public, name, org: String::new() };
         self.friends.insert(*who, f.clone());
         let mut msgs: Vec<ClientMsg> = self.direct(&public, &Direct::FriendAccept { name: self.name.clone() }).into_iter().collect();
         msgs.push(self.watch());
@@ -199,6 +212,18 @@ impl Session {
             p.statuses.remove(who);
         }
         (msgs, evs)
+    }
+
+    /// Set (or with an empty text, clear) a friend's local org tag. Nothing
+    /// is sent. False when `who` is not a friend.
+    pub fn set_org(&mut self, who: &Key, org: &str) -> bool {
+        match self.friends.get_mut(who) {
+            Some(f) => {
+                f.org = clean_org(org);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn unblock(&mut self, who: &Key) {
@@ -320,7 +345,7 @@ impl Session {
                         evs.push(Event::FriendRequest { from, name });
                     }
                     Direct::FriendAccept { name } if self.asked.remove(&from.identity) => {
-                        let f = Friend { public: from, name: clean_name(&name) };
+                        let f = Friend { public: from, name: clean_name(&name), org: String::new() };
                         self.friends.insert(from.identity, f.clone());
                         msgs.push(self.watch());
                         evs.push(Event::FriendAdded(f));
@@ -432,6 +457,19 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn org_tags_are_local_and_clean() {
+        assert_eq!(clean_org(" test\u{200B} squad "), "TEST SQUAD");
+        assert_eq!(clean_org("abcdefghijklmnop").chars().count(), MAX_ORG_CHARS);
+        let them = Identity::generate().public();
+        let mut s = Session::new(Identity::generate(), "A", vec![Friend { public: them, name: "B".into(), org: String::new() }]);
+        assert!(s.set_org(&them.identity, "rsi"));
+        assert_eq!(s.friends[&them.identity].org, "RSI");
+        assert!(!s.set_org(&[0; 32], "X"), "only friends get one");
+        assert!(s.set_org(&them.identity, ""));
+        assert_eq!(s.friends[&them.identity].org, "");
+    }
 
     #[test]
     fn epochs_keep_two() {
