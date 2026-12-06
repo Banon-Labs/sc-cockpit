@@ -22,7 +22,8 @@ pub struct Controls {
     pub header: gtk::Box,
     pub lock: Rc<ClickLock>,
     shell: Rc<Shell>,
-    catalog: Result<Vec<Resolved>, String>,
+    /// The buttons resolved against the channel's keybinds; the error says why there are none.
+    catalog: RefCell<Rc<Result<Vec<Resolved>, String>>>,
     page: Cell<Context>,
     /// Where the player is; `None` without live telemetry (unknown).
     live: Cell<Option<Context>>,
@@ -71,7 +72,7 @@ impl Controls {
             header,
             lock,
             shell,
-            catalog,
+            catalog: RefCell::new(Rc::new(catalog)),
             page: Cell::new(Context::Vehicle),
             live: Cell::new(None),
             editing: Cell::new(false),
@@ -121,17 +122,21 @@ impl Controls {
         c
     }
 
-    fn catalog(&self) -> &[Resolved] {
-        self.catalog.as_deref().unwrap_or(&[])
+    fn catalog(&self) -> Rc<Result<Vec<Resolved>, String>> {
+        self.catalog.borrow().clone()
     }
 
-    fn offered(&self, page: Context) -> Vec<&Resolved> {
-        self.catalog().iter().filter(|r| contexts_of(&r.maps).contains(&page)).collect()
+    /// New keybinds (another channel, or loaded later): show their buttons.
+    pub fn set_catalog(&self, catalog: Result<Vec<Resolved>, String>) {
+        *self.catalog.borrow_mut() = Rc::new(catalog);
+        self.render();
     }
 
     /// Default buttons for a page: every catalogue action offered on it, in catalogue order.
     fn defaults(&self, page: Context) -> Vec<String> {
-        self.offered(page).iter().map(|r| r.def.action.clone()).collect()
+        let cat = self.catalog();
+        let all: &[Resolved] = cat.as_deref().unwrap_or(&[]);
+        all.iter().filter(|r| contexts_of(&r.maps).contains(&page)).map(|r| r.def.action.clone()).collect()
     }
 
     /// The page's chosen actions, dropping any no longer offered.
@@ -169,13 +174,17 @@ impl Controls {
         let editing = self.editing.get();
         self.edit_btn.set_label(if editing { "DONE" } else { "EDIT" });
         self.reset_btn.set_visible(editing);
-        if let Err(e) = &self.catalog {
-            self.body.append(&label(&format!("controls unavailable: {e}"), "warn"));
-            return;
-        }
+        let cat = self.catalog();
+        let all: &[Resolved] = match cat.as_ref() {
+            Ok(v) => v,
+            Err(e) => {
+                self.body.append(&label(&format!("controls unavailable: {e}"), "warn"));
+                return;
+            }
+        };
         let page = self.page.get();
         if editing {
-            self.render_editor(page);
+            self.render_editor(page, all);
             return;
         }
         let chosen = self.chosen(page);
@@ -194,7 +203,7 @@ impl Controls {
         flow.set_row_spacing(8);
         flow.set_max_children_per_line(7);
         for action in &chosen {
-            let Some(r) = self.catalog().iter().find(|r| &r.def.action == action) else { continue };
+            let Some(r) = all.iter().find(|r| &r.def.action == action) else { continue };
             let b = gtk::Button::new();
             let inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
             inner.append(&label(&r.def.label, "btn-label"));
@@ -234,12 +243,12 @@ impl Controls {
         self.body.append(&flow);
     }
 
-    fn render_editor(&self, page: Context) {
+    fn render_editor(&self, page: Context, all: &[Resolved]) {
         self.body.append(&label(&format!("{}: click a button to show or hide it, arrows to move it", page.title()), "tile-note"));
         let chosen = self.chosen(page);
         let rest: Vec<String> = self.defaults(page).into_iter().filter(|a| !chosen.contains(a)).collect();
         for (i, action) in chosen.iter().chain(rest.iter()).enumerate() {
-            let Some(r) = self.catalog().iter().find(|r| &r.def.action == action) else { continue };
+            let Some(r) = all.iter().find(|r| &r.def.action == action) else { continue };
             let on = i < chosen.len();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let toggle = hdr_button(&format!("{} {}", if on { "■" } else { "□" }, r.def.label), if on { "shown: click to hide" } else { "hidden: click to show" });

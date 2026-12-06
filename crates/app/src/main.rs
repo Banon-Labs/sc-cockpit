@@ -132,7 +132,7 @@ fn main() -> glib::ExitCode {
         println!("{}", args::USAGE);
         return glib::ExitCode::SUCCESS;
     }
-    install::init(args.game_dir.clone());
+    install::init(args.game_dir.clone(), args.channel.clone());
     if args.list_buttons {
         return binds::list();
     }
@@ -197,10 +197,8 @@ fn main() -> glib::ExitCode {
         if let Some(n) = &placement_note {
             eprintln!("placement: {n}");
         }
-        let buttons = binds::channel().and_then(|c| binds::load(&c));
-        if let Err(e) = &buttons {
-            eprintln!("buttons: {e}");
-        }
+        // The keybinds load once the status watcher has picked the channel.
+        let buttons = Err("loading the keybinds".to_owned());
         let (layout, layout_path) = load_layout();
         let shell = Rc::new(panel::Shell {
             app: app.clone(),
@@ -232,7 +230,7 @@ fn main() -> glib::ExitCode {
         let srx = status::start();
         glib::spawn_future_local(async move {
             while let Ok(s) = srx.recv().await {
-                dash.show_status(&status::describe(&s), s.running);
+                dash.show_status(&s);
             }
         });
     });

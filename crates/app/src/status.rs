@@ -10,6 +10,7 @@ use sc_cockpit_core::session::Session;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
+    /// The channel whose `Game.log` is followed: the running game's, else the one in use.
     pub channel: Option<String>,
     pub version: Option<String>,
     pub running: bool,
@@ -17,10 +18,24 @@ pub struct Status {
     pub install_found: bool,
     /// Why no install is in use, when that is known.
     pub install_error: Option<String>,
+    /// Every channel in the install, by name.
+    pub channels: Vec<String>,
+    /// The channel the buttons use (see `crate::install`).
+    pub in_use: Option<String>,
+    /// What the user should know about the channel choice.
+    pub channel_note: Option<String>,
 }
 
-/// One line for the dashboard header.
+/// The status for the dashboard header, with the channel note on its own line.
 pub fn describe(s: &Status) -> String {
+    let main = describe_game(s);
+    match &s.channel_note {
+        Some(n) if s.install_found => format!("{main}\n{n}"),
+        _ => main,
+    }
+}
+
+fn describe_game(s: &Status) -> String {
     if !s.install_found {
         return s.install_error.clone().unwrap_or_else(|| discovery::NOT_FOUND.into());
     }
@@ -58,11 +73,14 @@ struct Watch {
     channel: Option<Channel>,
     tailer: Option<Tailer>,
     session: Session,
+    in_use: Option<String>,
+    channel_note: Option<String>,
+    channel_names: Vec<String>,
 }
 
 impl Watch {
     fn new() -> Self {
-        Self { install: None, install_error: None, install_checked: None, channel: None, tailer: None, session: Session::default() }
+        Self { install: None, install_error: None, install_checked: None, channel: None, tailer: None, session: Session::default(), in_use: None, channel_note: None, channel_names: Vec::new() }
     }
 
     fn tick(&mut self, proc_root: &Path) -> Status {
@@ -77,8 +95,23 @@ impl Watch {
         let running = !games.is_empty();
         if let Some(inst) = &self.install {
             let channels = inst.channels();
-            let wanted = games.first().and_then(|g| g.channel.clone()).or_else(|| self.channel.as_ref().map(|c| c.name.clone())).unwrap_or_else(|| "LIVE".into());
-            let pick = channels.iter().find(|c| c.name == wanted).or_else(|| channels.first()).cloned();
+            let running_channel = games.iter().find_map(|g| g.channel.clone());
+            let chosen = crate::install::choice().channel;
+            self.channel_names = channels.iter().map(|c| c.name.clone()).collect();
+            let in_use = match discovery::pick_channel(&channels, chosen.as_deref(), running_channel.as_deref()) {
+                Ok((c, why)) => {
+                    self.channel_note = discovery::pick_note(&channels, &c, &why, running_channel.as_deref());
+                    Some(c)
+                }
+                Err(e) => {
+                    self.channel_note = Some(e);
+                    None
+                }
+            };
+            self.in_use = in_use.as_ref().map(|c| c.name.clone());
+            // The log of the game that runs, whatever channel the buttons use.
+            let running_dir = running_channel.as_deref().and_then(|r| channels.iter().find(|c| c.name.eq_ignore_ascii_case(r)));
+            let pick = running_dir.cloned().or(in_use);
             if pick.as_ref().map(|c| &c.name) != self.channel.as_ref().map(|c| &c.name) {
                 self.tailer = pick.as_ref().map(|c| Tailer::new(c.game_log()));
                 self.session = Session::default();
@@ -99,6 +132,9 @@ impl Watch {
             session: self.session.clone(),
             install_found: self.install.is_some(),
             install_error: self.install_error.clone(),
+            channels: self.channel_names.clone(),
+            in_use: self.in_use.clone(),
+            channel_note: self.channel_note.clone(),
         }
     }
 }
@@ -132,7 +168,7 @@ mod tests {
         let mut session = Session { startup_seen: startup, ..Session::default() };
         session.telemetry.env_enabled = env;
         session.telemetry.endpoints = if env { vec!["127.0.0.1:2942".into()] } else { vec![] };
-        Status { channel: Some("LIVE".into()), version: Some("4.10.201".into()), running, session, install_found: true, install_error: None }
+        Status { channel: Some("LIVE".into()), version: Some("4.10.201".into()), running, session, install_found: true, install_error: None, channels: vec!["LIVE".into()], in_use: Some("LIVE".into()), channel_note: None }
     }
 
     #[test]
@@ -144,5 +180,7 @@ mod tests {
         assert!(describe(&Status { install_found: false, ..st(false, false, false) }).contains("not found"));
         let bad = Status { install_found: false, install_error: Some("game folder /x does not exist".into()), ..st(false, false, false) };
         assert_eq!(describe(&bad), "game folder /x does not exist");
+        let note = Status { channel_note: Some("2 channels (LIVE, PTU): showing LIVE".into()), ..st(false, true, true) };
+        assert_eq!(describe(&note), "LIVE 4.10.201 · game not running\n2 channels (LIVE, PTU): showing LIVE");
     }
 }

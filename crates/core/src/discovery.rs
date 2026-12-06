@@ -190,6 +190,52 @@ impl Channel {
     }
 }
 
+/// Why a channel was picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picked {
+    /// The user chose it.
+    Chosen,
+    /// The running game is on it.
+    Running,
+    /// It is the only one.
+    Only,
+    /// Several exist and none was chosen: LIVE if present, else the first.
+    Default,
+}
+
+/// The channel to use: the user's choice, else the running game's, else the
+/// only one, else LIVE, else the first. A choice that is not in the install
+/// is an error, not replaced by another channel.
+pub fn pick_channel(channels: &[Channel], chosen: Option<&str>, running: Option<&str>) -> Result<(Channel, Picked), String> {
+    let find = |n: &str| channels.iter().find(|c| c.name.eq_ignore_ascii_case(n)).cloned();
+    let names = || channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
+    if channels.is_empty() {
+        return Err("no channel folders in the install".into());
+    }
+    if let Some(n) = chosen {
+        return find(n).map(|c| (c, Picked::Chosen)).ok_or_else(|| format!("channel {n} is not in the install (it has {})", names()));
+    }
+    if let Some(c) = running.and_then(find) {
+        return Ok((c, Picked::Running));
+    }
+    if channels.len() == 1 {
+        return Ok((channels[0].clone(), Picked::Only));
+    }
+    Ok((find("LIVE").unwrap_or_else(|| channels[0].clone()), Picked::Default))
+}
+
+/// What the user should know about the pick, if anything.
+pub fn pick_note(channels: &[Channel], picked: &Channel, why: &Picked, running: Option<&str>) -> Option<String> {
+    let names = channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
+    match (why, running) {
+        (Picked::Chosen, Some(r)) if !r.eq_ignore_ascii_case(&picked.name) => {
+            Some(format!("the running game is {r}, but you chose {}: the buttons use {}'s keybinds", picked.name, picked.name))
+        }
+        (Picked::Default, _) => Some(format!("{} channels ({names}): showing {}; choose one with CHANNEL or --channel", channels.len(), picked.name)),
+        _ => None,
+    }
+}
+
 /// A running game process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningGame {
@@ -284,6 +330,32 @@ mod tests {
         assert_eq!(locate(Some(&other), None, Some(t.path())).unwrap().game_dir, other);
         assert!(locate(Some(&t.path().join("missing")), None, None).is_err());
         assert_eq!(locate(None, None, None).unwrap_err(), NOT_FOUND);
+    }
+
+    fn chans(names: &[&str]) -> Vec<Channel> {
+        names.iter().map(|n| Channel { name: (*n).into(), dir: PathBuf::from(n), manifest: None }).collect()
+    }
+
+    #[test]
+    fn channel_choice() {
+        let all = chans(&["EPTU", "LIVE", "PTU"]);
+        let pick = |c, r| pick_channel(&all, c, r).map(|(ch, why)| (ch.name, why));
+        assert_eq!(pick(Some("ptu"), Some("LIVE")).unwrap(), ("PTU".into(), Picked::Chosen));
+        assert!(pick(Some("TECH"), None).unwrap_err().contains("EPTU, LIVE, PTU"));
+        assert_eq!(pick(None, Some("PTU")).unwrap(), ("PTU".into(), Picked::Running));
+        assert_eq!(pick(None, Some("GONE")).unwrap(), ("LIVE".into(), Picked::Default));
+        assert_eq!(pick(None, None).unwrap(), ("LIVE".into(), Picked::Default));
+        let no_live = chans(&["EPTU", "PTU"]);
+        assert_eq!(pick_channel(&no_live, None, None).unwrap().0.name, "EPTU");
+        let one = chans(&["PTU"]);
+        assert_eq!(pick_channel(&one, None, None).unwrap().1, Picked::Only);
+        assert!(pick_channel(&[], None, None).is_err());
+
+        let (live, ptu) = (&all[1], &all[2]);
+        assert_eq!(pick_note(&all, live, &Picked::Default, None).unwrap(), "3 channels (EPTU, LIVE, PTU): showing LIVE; choose one with CHANNEL or --channel");
+        assert!(pick_note(&all, live, &Picked::Chosen, Some("PTU")).unwrap().contains("running game is PTU, but you chose LIVE"));
+        assert_eq!(pick_note(&all, ptu, &Picked::Chosen, Some("PTU")), None);
+        assert_eq!(pick_note(&all, ptu, &Picked::Running, Some("PTU")), None);
     }
 
     #[test]

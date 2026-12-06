@@ -11,6 +11,8 @@ pub const USAGE: &str = "usage: sc-cockpit [options]
   --game-dir DIR         the Star Citizen game folder (the one holding LIVE, PTU, ...) or one
                          channel folder; overrides discovery and game_dir in
                          ~/.config/sc-cockpit/settings.toml
+  --channel NAME         the channel to use (LIVE, PTU, ...); overrides the saved choice. Without
+                         one: the running game's, else the only one, else LIVE
   --endpoint URL         telemetry endpoint (default http://127.0.0.1:2942)
   --fields FILE          extra field-map TOML, added to the built-in one
   --list-monitors        print monitor connectors and exit
@@ -56,6 +58,7 @@ pub struct Args {
     pub endpoint: String,
     pub fields: Option<PathBuf>,
     pub game_dir: Option<PathBuf>,
+    pub channel: Option<String>,
     pub list_monitors: bool,
     pub list_buttons: bool,
     pub report: bool,
@@ -73,6 +76,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         endpoint: sc_cockpit_core::telemetry::DEFAULT_ENDPOINT.to_owned(),
         fields: None,
         game_dir: None,
+        channel: None,
         list_monitors: false,
         list_buttons: false,
         report: false,
@@ -98,6 +102,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--endpoint" => a.endpoint = val("--endpoint")?,
             "--fields" => a.fields = Some(PathBuf::from(val("--fields")?)),
             "--game-dir" => a.game_dir = Some(PathBuf::from(val("--game-dir")?)),
+            "--channel" => a.channel = Some(val("--channel")?),
             "--list-monitors" => a.list_monitors = true,
             "--list-buttons" => a.list_buttons = true,
             "--telemetry" => {
@@ -153,5 +158,6 @@ mod tests {
         assert!(p(&["--report"]).unwrap().report);
         assert_eq!(p(&["--game-dir", "/g/StarCitizen"]).unwrap().game_dir, Some(PathBuf::from("/g/StarCitizen")));
         assert!(p(&["--game-dir"]).is_err());
+        assert_eq!(p(&["--channel", "PTU"]).unwrap().channel.as_deref(), Some("PTU"));
     }
 }

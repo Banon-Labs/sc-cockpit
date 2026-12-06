@@ -1,19 +1,19 @@
 //! Loading the player's binds and resolving the dashboard buttons.
 
 use sc_cockpit_core::buttons::{self, ButtonList, Resolved, Trigger};
-use sc_cockpit_core::discovery::{self, Channel};
+use sc_cockpit_core::discovery::Channel;
 use sc_cockpit_core::keybinds::{DefaultProfile, Rebind, parse_actionmaps};
 use sc_cockpit_core::{cryxml, p4k};
 
 pub const DEFAULT_PROFILE: &str = "Data\\Libs\\Config\\defaultProfile.xml";
 
-/// The channel to use: the running game's, else LIVE, else the first.
+/// The channel to use (see [`crate::install`]); a note about the pick goes to stderr.
 pub fn channel() -> Result<Channel, String> {
-    let inst = crate::install::install()?;
-    let channels = inst.channels();
-    let running = discovery::running_games(std::path::Path::new("/proc")).into_iter().find_map(|g| g.channel);
-    let want = running.unwrap_or_else(|| "LIVE".into());
-    channels.iter().find(|c| c.name == want).or_else(|| channels.first()).cloned().ok_or_else(|| "no channel folders in the install".into())
+    let u = crate::install::in_use()?;
+    if let Some(n) = &u.note {
+        eprintln!("channel: {n}");
+    }
+    Ok(u.channel)
 }
 
 /// The game's defaults, the player's rebinds and the raw `actionmaps.xml`
@@ -30,6 +30,13 @@ pub fn load_parts(ch: &Channel) -> Result<(DefaultProfile, Vec<Rebind>, Option<S
         Err(e) => return Err(format!("{}: {e}", ch.actionmaps().display())),
     };
     Ok((defaults, rebinds, text))
+}
+
+/// The buttons for the channel called `name` in the install in use.
+pub fn load_named(name: &str) -> Result<Vec<Resolved>, String> {
+    let inst = crate::install::install()?;
+    let ch = inst.channels().into_iter().find(|c| c.name == name).ok_or_else(|| format!("channel {name} is gone from {}", inst.game_dir.display()))?;
+    load(&ch)
 }
 
 pub fn load(ch: &Channel) -> Result<Vec<Resolved>, String> {

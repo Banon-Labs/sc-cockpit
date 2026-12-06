@@ -242,6 +242,10 @@ pub struct Dashboard {
     social_panel: Rc<Panel>,
     social_page: gtk::ScrolledWindow,
     social_open: Cell<bool>,
+    channel_btn: gtk::Button,
+    /// Channels in the install, and the one whose keybinds the buttons have.
+    channels: RefCell<Vec<String>>,
+    catalog_for: RefCell<Option<String>>,
     switcher: RefCell<Option<Switcher>>,
     started: Instant,
     shown: Cell<Option<Context>>,
@@ -332,6 +336,11 @@ impl Dashboard {
         header.append(&reason);
         let rate = label("", "rate");
         header.append(&rate);
+        let channel_btn = gtk::Button::with_label("CHANNEL");
+        channel_btn.add_css_class("hdr-btn");
+        channel_btn.set_focus_on_click(false);
+        channel_btn.set_sensitive(false);
+        header.append(&channel_btn);
         let reset = gtk::Button::with_label("RESET LAYOUT");
         reset.add_css_class("hdr-btn");
         reset.set_focus_on_click(false);
@@ -428,6 +437,9 @@ impl Dashboard {
             social_panel,
             social_page,
             social_open: Cell::new(false),
+            channel_btn,
+            channels: RefCell::new(Vec::new()),
+            catalog_for: RefCell::new(None),
             switcher: RefCell::new(None),
             started: Instant::now(),
             shown: Cell::new(None),
@@ -458,6 +470,19 @@ impl Dashboard {
             d.refresh();
         });
         let w = Rc::downgrade(&d);
+        d.channel_btn.connect_clicked(move |b| {
+            let Some(d) = w.upgrade() else { return };
+            let names = d.channels.borrow().clone();
+            let now = d.catalog_for.borrow().clone();
+            let i = now.and_then(|n| names.iter().position(|x| *x == n)).map_or(0, |i| (i + 1) % names.len().max(1));
+            let Some(next) = names.get(i) else { return };
+            // The status watcher picks the new choice up within a second, then the keybinds load.
+            match crate::install::set_channel(next) {
+                Ok(()) => b.set_label(&format!("CHANNEL {next}…")),
+                Err(e) => eprintln!("channel: {e}"),
+            }
+        });
+        let w = Rc::downgrade(&d);
         reset.connect_clicked(move |_| {
             let Some(d) = w.upgrade() else { return };
             d.controls.lock.lock();
@@ -486,9 +511,45 @@ impl Dashboard {
         }
     }
 
-    pub fn show_status(&self, line: &str, game_running: bool) {
-        self.status.set_text(line);
-        self.game_running.set(game_running);
+    pub fn show_status(self: &Rc<Self>, s: &crate::status::Status) {
+        self.status.set_text(&crate::status::describe(s));
+        self.game_running.set(s.running);
+        *self.channels.borrow_mut() = s.channels.clone();
+        self.channel_btn.set_sensitive(s.channels.len() > 1);
+        self.channel_btn.set_tooltip_text(Some(&format!(
+            "the channel whose keybinds the buttons use; click for the next ({})",
+            if s.channels.is_empty() { "none found".to_owned() } else { s.channels.join(", ") }
+        )));
+        if let Some(name) = &s.in_use {
+            self.channel_btn.set_label(&format!("CHANNEL {name}"));
+        }
+        if s.in_use != *self.catalog_for.borrow() {
+            self.load_catalog(s.in_use.clone());
+        }
+    }
+
+    /// Load the buttons for `channel`'s keybinds off the main thread.
+    fn load_catalog(self: &Rc<Self>, channel: Option<String>) {
+        *self.catalog_for.borrow_mut() = channel.clone();
+        let Some(name) = channel else {
+            self.controls.set_catalog(Err("no channel in use".into()));
+            return;
+        };
+        let w = Rc::downgrade(self);
+        gtk::glib::spawn_future_local(async move {
+            let n = name.clone();
+            let res = gtk::gio::spawn_blocking(move || crate::binds::load_named(&n)).await.unwrap_or_else(|_| Err("loading the keybinds failed".into()));
+            let Some(d) = w.upgrade() else { return };
+            // A later choice wins over a slow load.
+            if d.catalog_for.borrow().as_deref() != Some(name.as_str()) {
+                return;
+            }
+            match &res {
+                Ok(_) => eprintln!("buttons: keybinds of {name} loaded"),
+                Err(e) => eprintln!("buttons: {e}"),
+            }
+            d.controls.set_catalog(res);
+        });
     }
 
     fn refresh(&self) {
