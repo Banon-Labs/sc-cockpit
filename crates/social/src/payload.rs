@@ -5,9 +5,29 @@
 use serde::{Deserialize, Serialize};
 
 use crate::PartyId;
+use crate::identity::Public;
 use crate::seal::SecretKey;
 
 pub const MAX_NAME_CHARS: usize = 24;
+
+/// Preset messages (this project's own wording). The index is what is sent;
+/// the text never travels, so no free text reaches the party (SPEC §8).
+pub const PRESETS: &[&str] = &["On my way", "Need help here", "Ready", "Wait for me", "Thanks", "Leaving soon"];
+
+/// Emotes: a fixed list (this project's own wording), sent by index like
+/// presets, so no free text travels. Each is shown as "<name> <text>".
+pub const EMOTES: &[(&str, &str)] = &[("o7", "salutes o7"), ("wave", "waves"), ("thumbs up", "gives a thumbs up"), ("laugh", "laughs"), ("cheer", "cheers"), ("facepalm", "facepalms")];
+
+/// What a received emote says after the sender's name; `None` for an
+/// index this build does not know.
+pub fn emote_text(index: u16) -> Option<&'static str> {
+    EMOTES.get(usize::from(index)).map(|(_, t)| *t)
+}
+
+/// The text of a received preset; `None` for an index this build does not know.
+pub fn preset_text(index: u16) -> Option<&'static str> {
+    PRESETS.get(usize::from(index)).copied()
+}
 
 /// Clean a display name: no control or invisible characters, trimmed, at most
 /// [`MAX_NAME_CHARS`] characters.
@@ -37,17 +57,31 @@ pub enum Away {
 /// Between two friends, sealed with their pair key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Direct {
-    FriendRequest { name: String },
+    /// Carries no name: a display name is seen only by accepted friends
+    /// (SPEC §8). The requester sends `Name` once accepted.
+    FriendRequest,
     FriendAccept { name: String },
+    /// A friend's display name: from the requester right after acceptance,
+    /// and from anyone after a rename. Taken only from friends.
+    Name { name: String },
     FriendDecline,
     Unfriend,
-    Status { away: Away, in_party: bool, joinable: Option<String> },
+    /// To friends: online or away, and the party we are in (if any) and
+    /// whether it is open, so a friend can ask to join it in one step.
+    Status { away: Away, party: Option<PartyId>, open: bool },
     /// Expires `expires_s` seconds after it was sent (the receiver counts).
     Invite { party: PartyId, code: Option<String>, expires_s: u32 },
     /// The leader hands a member the party key for an epoch.
     PartyKey { party: PartyId, epoch: u32, key: SecretKey },
+    /// To a friend who is in `party`: we are asking the leader to let us in
+    /// (by `JoinById`); they may vouch for us. Only from friends.
     AskToJoin { party: PartyId },
-    Beacon { kind: BeaconKind },
+    /// From a member to the party's leader: `who` is my friend and asked to
+    /// join. The leader may let friends of members skip approval.
+    Vouch { party: PartyId, who: Public },
+    /// A help request. `party`: the sender's party, so accepting it can ask
+    /// to join (SPEC §8: accepting a beacon joins the sender's party).
+    Beacon { kind: BeaconKind, party: Option<PartyId> },
 }
 
 /// Shared status of a party member. `None` fields are hidden by the member
@@ -88,6 +122,22 @@ mod tests {
         assert_eq!(clean_name("\u{202E}evil"), "evil");
         assert_eq!(clean_name(&"x".repeat(40)).chars().count(), MAX_NAME_CHARS);
         assert_eq!(clean_name("Ünïcødé ok"), "Ünïcødé ok");
+    }
+
+    #[test]
+    fn presets_by_index() {
+        assert_eq!(preset_text(0), Some("On my way"));
+        assert_eq!(preset_text(PRESETS.len() as u16 - 1), Some("Leaving soon"));
+        assert_eq!(preset_text(PRESETS.len() as u16), None);
+        assert_eq!(preset_text(u16::MAX), None);
+    }
+
+    #[test]
+    fn emotes_by_index() {
+        assert_eq!(emote_text(0), Some("salutes o7"));
+        assert_eq!(emote_text(EMOTES.len() as u16), None);
+        let m = PartyMsg::Emote(1);
+        assert_eq!(postcard::from_bytes::<PartyMsg>(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
     }
 
     #[test]

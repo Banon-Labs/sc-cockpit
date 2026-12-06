@@ -15,6 +15,7 @@ mod gamefiles;
 mod install;
 mod lock;
 mod ontop;
+mod overlay;
 mod panel;
 mod report_cmd;
 mod said;
@@ -26,6 +27,7 @@ mod social_net;
 mod status;
 mod telemetry_cmd;
 mod textfield;
+mod transfer_cmd;
 mod ui;
 
 use std::path::PathBuf;
@@ -74,7 +76,7 @@ fn place(window: &gtk::Window, args: &Args) -> Result<(), String> {
     d.make(window, "sc-cockpit");
     if let Some(name) = &args.monitor {
         match named_monitor(name) {
-            Some(m) => d.set_monitor(window, &m),
+            Some(m) => d.set_monitor(window, Some(&m)),
             None => return Err(format!("no monitor named {name}; use --list-monitors")),
         }
     }
@@ -147,6 +149,11 @@ fn main() -> glib::ExitCode {
     if args.report {
         return report_cmd::run();
     }
+    match &args.transfer {
+        Some(args::TransferCmd::Export(f)) => return transfer_cmd::run_export(f),
+        Some(args::TransferCmd::Import { file, code, force }) => return transfer_cmd::run_import(file, code, *force),
+        None => {}
+    }
     // The dashboard run keeps a log and leaves a local report on a panic (SPEC §9).
     if let Some(dir) = report_cmd::data_dir() {
         if let Err(e) = report_cmd::start_log(&dir) {
@@ -198,7 +205,19 @@ fn main() -> glib::ExitCode {
             layout: RefCell::new(layout),
             layout_path,
         });
-        let dash = ui::Dashboard::new(shell, map.clone(), placement_note, buttons, social::Social::new(args.relay.clone()));
+        let social = social::Social::new(args.relay.clone());
+        let dash = ui::Dashboard::new(shell, map.clone(), placement_note, buttons, social.clone());
+        // Input on the dashboard keeps the player from counting as away (SPEC §8).
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let s = social.clone();
+        click.connect_pressed(move |_, _, _, _| s.activity());
+        window.add_controller(click);
+        let motion = gtk::EventControllerMotion::new();
+        let s = social.clone();
+        motion.connect_motion(move |_, _, _| s.activity());
+        window.add_controller(motion);
         window.set_child(Some(dash.root()));
         // Popped-out panels are windows of the app too; closing the dashboard ends it.
         let a = app.clone();
@@ -220,6 +239,8 @@ fn main() -> glib::ExitCode {
         let srx = status::start();
         glib::spawn_future_local(async move {
             while let Ok(s) = srx.recv().await {
+                // The game server (shard) from Game.log, for the party (hide-server applies).
+                social.game(s.running, s.session.shard.clone());
                 dash.show_status(&s);
             }
         });

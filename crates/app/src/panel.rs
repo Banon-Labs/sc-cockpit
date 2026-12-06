@@ -220,7 +220,7 @@ impl Panel {
         let d = crate::ontop::desktop();
         d.make(&win, "sc-cockpit-panel");
         if let Some(m) = self.shell.monitor() {
-            d.set_monitor(&win, &m);
+            d.set_monitor(&win, Some(&m));
         }
         anchor(&win, place);
         self.slot.remove(&self.frame);

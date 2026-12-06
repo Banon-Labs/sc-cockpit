@@ -910,6 +910,7 @@ impl Dashboard {
                 ship: (vehicle && !ship.is_empty()).then_some(ship),
                 shields: if vehicle { flag(&self.map, f, "shield_power_a").zip(flag(&self.map, f, "shield_power_b")).map(|(a, b)| a && b) } else { None },
                 flight_mode: if vehicle { flag(&self.map, f, "coupled_active").map(|c| if c { "coupled".into() } else { "decoupled".into() }) } else { None },
+                speed: if vehicle { float(&self.map, f, "speed_mps") } else { None },
                 ..Default::default()
             });
         }

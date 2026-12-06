@@ -26,6 +26,11 @@ pub const USAGE: &str = "usage: sc-cockpit [options]
   --relay-check URL      connect to a relay, check it answers, and exit (sends nothing)
   --fill-binds CMD       plan | apply | undo: give dashboard actions without a keyboard key
                          a spare one in actionmaps.xml (apply/undo only with the game closed)
+  --transfer-export FILE seal your social identity and friends list into FILE (new file)
+                         and print a transfer code; carry both to the other install
+  --transfer-import FILE --code CODE
+                         take over the identity and friends list from FILE; add --force
+                         to replace a different identity already on this install
   --report               save a local report bundle (log, last crash, versions; home path
                          and user name removed), print what is in it, and exit; sends nothing
   -h, --help             this text";
@@ -51,8 +56,15 @@ pub enum FillCmd {
     Undo,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferCmd {
+    Export(PathBuf),
+    Import { file: PathBuf, code: String, force: bool },
+}
+
 #[derive(Debug, Clone)]
 pub struct Args {
+    pub transfer: Option<TransferCmd>,
     pub telemetry: Option<TelemetryCmd>,
     pub fill: Option<FillCmd>,
     pub relay: Option<String>,
@@ -71,6 +83,7 @@ pub struct Args {
 
 pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = Args {
+        transfer: None,
         telemetry: None,
         fill: None,
         relay: None,
@@ -88,6 +101,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     };
     let mut anchored: Option<Anchor> = None;
     let mut margin = 0;
+    let (mut export, mut import, mut code, mut force) = (None, None, None, false);
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
@@ -126,6 +140,10 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                     other => return Err(format!("--fill-binds: expected plan, apply or undo, not {other}")),
                 })
             }
+            "--transfer-export" => export = Some(PathBuf::from(val("--transfer-export")?)),
+            "--transfer-import" => import = Some(PathBuf::from(val("--transfer-import")?)),
+            "--code" => code = Some(val("--code")?),
+            "--force" => force = true,
             "--report" => a.report = true,
             "-h" | "--help" => a.help = true,
             other => return Err(format!("unknown option {other}")),
@@ -134,6 +152,16 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     if let Some(anchor) = anchored {
         a.placement = Placement::Anchored { anchor, margin };
     }
+    a.transfer = match (export, import, code) {
+        (Some(_), Some(_), _) => return Err("--transfer-export and --transfer-import go one at a time".into()),
+        (Some(f), None, None) if !force => Some(TransferCmd::Export(f)),
+        (Some(_), None, _) => return Err("--transfer-export takes no --code or --force".into()),
+        (None, Some(file), Some(code)) => Some(TransferCmd::Import { file, code, force }),
+        (None, Some(_), None) => return Err("--transfer-import needs --code CODE".into()),
+        (None, None, Some(_)) => return Err("--code goes with --transfer-import".into()),
+        (None, None, None) if force => return Err("--force goes with --transfer-import".into()),
+        (None, None, None) => None,
+    };
     Ok(a)
 }
 
@@ -165,5 +193,12 @@ mod tests {
         assert_eq!(p(&["--game-dir", "/g/StarCitizen"]).unwrap().game_dir, Some(PathBuf::from("/g/StarCitizen")));
         assert!(p(&["--game-dir"]).is_err());
         assert_eq!(p(&["--channel", "PTU"]).unwrap().channel.as_deref(), Some("PTU"));
+        assert_eq!(p(&["--transfer-export", "f"]).unwrap().transfer, Some(TransferCmd::Export("f".into())));
+        assert_eq!(p(&["--transfer-import", "f", "--code", "C", "--force"]).unwrap().transfer, Some(TransferCmd::Import { file: "f".into(), code: "C".into(), force: true }));
+        assert!(p(&["--transfer-import", "f"]).is_err());
+        assert!(p(&["--code", "C"]).is_err());
+        assert!(p(&["--force"]).is_err());
+        assert!(p(&["--transfer-export", "f", "--transfer-import", "g", "--code", "C"]).is_err());
+        assert_eq!(p(&[]).unwrap().transfer, None);
     }
 }

@@ -31,7 +31,12 @@ pub trait OnTop {
     /// Make `w` a surface above windows that never takes the keyboard.
     /// `namespace` names it for the desktop (window rules, layer lists).
     fn make(&self, w: &gtk::Window, namespace: &str);
-    fn set_monitor(&self, w: &gtk::Window, m: &gdk::Monitor);
+    /// Make `w` a notice surface above everything, the full-screen game
+    /// included, that never takes the keyboard (SPEC §8 overlay). The caller
+    /// gives it an empty input region so clicks go through.
+    fn make_overlay(&self, w: &gtk::Window, namespace: &str);
+    /// `None`: the desktop's choice.
+    fn set_monitor(&self, w: &gtk::Window, m: Option<&gdk::Monitor>);
     /// Put `w` at `at`, `margin` pixels from the edges it touches.
     fn place(&self, w: &gtk::Window, at: Where, margin: i32);
     /// While the user types into a field of `w`: `true` lends it the keyboard,
@@ -58,8 +63,15 @@ impl OnTop for LayerShellOnTop {
         w.set_keyboard_mode(KeyboardMode::None);
     }
 
-    fn set_monitor(&self, w: &gtk::Window, m: &gdk::Monitor) {
-        w.set_monitor(Some(m));
+    fn make_overlay(&self, w: &gtk::Window, namespace: &str) {
+        w.init_layer_shell();
+        w.set_namespace(Some(namespace));
+        w.set_layer(Layer::Overlay);
+        w.set_keyboard_mode(KeyboardMode::None);
+    }
+
+    fn set_monitor(&self, w: &gtk::Window, m: Option<&gdk::Monitor>) {
+        w.set_monitor(m);
     }
 
     fn place(&self, w: &gtk::Window, at: Where, margin: i32) {

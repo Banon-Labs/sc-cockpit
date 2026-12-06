@@ -7,6 +7,7 @@ pub mod codes;
 pub mod identity;
 pub mod payload;
 pub mod seal;
+pub mod transfer;
 pub mod wire;
 
 /// A 32-byte public key (Ed25519 identity or X25519 sealing).
