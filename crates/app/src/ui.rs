@@ -364,6 +364,16 @@ impl Dashboard {
         reset.set_focus_on_click(false);
         reset.set_tooltip_text(Some("dock all panels and restore the default layout and buttons"));
         header.append(&reset);
+        let telemetry_btn = gtk::Button::with_label("TELEMETRY");
+        telemetry_btn.add_css_class("hdr-btn");
+        telemetry_btn.set_focus_on_click(false);
+        telemetry_btn.set_tooltip_text(Some("show whether the launch script turns the game's telemetry on, with buttons to change it"));
+        header.append(&telemetry_btn);
+        let keybinds_btn = gtk::Button::with_label("KEYBINDS");
+        keybinds_btn.add_css_class("hdr-btn");
+        keybinds_btn.set_focus_on_click(false);
+        keybinds_btn.set_tooltip_text(Some("show which dashboard actions have no keyboard key and the spare keys they would get; writing needs another click, with the game closed"));
+        header.append(&keybinds_btn);
         let report = gtk::Button::with_label("REPORT");
         report.add_css_class("hdr-btn");
         report.set_focus_on_click(false);
@@ -391,6 +401,7 @@ impl Dashboard {
         peek_note.set_visible(false);
         root.append(&peek_note);
         root.append(&report_view(&report));
+        root.append(&crate::gamefiles::view(&telemetry_btn, &keybinds_btn));
         if let Some(n) = placement_note {
             let w = label(&n, "warn");
             w.set_wrap(true);
