@@ -229,6 +229,8 @@ pub struct Dashboard {
     reason: gtk::Label,
     rate: gtk::Label,
     status: gtk::Label,
+    /// The live check: what connecting to the telemetry server gives.
+    live_check: gtk::Label,
     tabs: Vec<(Context, gtk::Button)>,
     peek_note: gtk::Label,
     tiles: Vec<Tile>,
@@ -366,6 +368,9 @@ impl Dashboard {
         let status = label("looking for the game", "status");
         status.set_wrap(true);
         root.append(&status);
+        let live_check = label("live check: not tried yet", "status");
+        live_check.set_wrap(true);
+        root.append(&live_check);
         let peek_note = label("", "peek-note");
         peek_note.set_visible(false);
         root.append(&peek_note);
@@ -424,6 +429,7 @@ impl Dashboard {
             reason,
             rate,
             status,
+            live_check,
             tabs,
             peek_note,
             tiles,
@@ -638,6 +644,13 @@ impl Dashboard {
         };
         if self.logged_mode.replace(mode) != mode {
             eprintln!("data: {mode}");
+        }
+        let check = match &u.mode {
+            Mode::Live => "live check: receiving telemetry frames".to_owned(),
+            Mode::Demo { reason } => format!("live check: {reason}"),
+        };
+        if self.live_check.text() != check {
+            self.live_check.set_text(&check);
         }
         match &u.mode {
             Mode::Live => {
