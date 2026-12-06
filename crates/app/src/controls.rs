@@ -9,6 +9,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use sc_cockpit_core::buttons::{Resolved, Trigger, key_text};
 use sc_cockpit_core::context::{Context, contexts_of};
+use sc_cockpit_core::layout;
 
 use crate::lock::ClickLock;
 use crate::panel::Shell;
@@ -258,12 +259,7 @@ impl Controls {
             toggle.connect_clicked(move |_| {
                 let Some(c) = w.upgrade() else { return };
                 let mut list = c.chosen(page);
-                match list.iter().position(|x| *x == a) {
-                    Some(p) => {
-                        list.remove(p);
-                    }
-                    None => list.push(a.clone()),
-                }
+                layout::toggle(&mut list, &a);
                 c.store(page, list);
                 c.render();
             });
@@ -276,13 +272,9 @@ impl Controls {
                     b.connect_clicked(move |_| {
                         let Some(c) = w.upgrade() else { return };
                         let mut list = c.chosen(page);
-                        if let Some(p) = list.iter().position(|x| *x == a) {
-                            let q = p as i32 + step;
-                            if q >= 0 && (q as usize) < list.len() {
-                                list.swap(p, q as usize);
-                                c.store(page, list);
-                                c.render();
-                            }
+                        if layout::shift(&mut list, &a, step) {
+                            c.store(page, list);
+                            c.render();
                         }
                     });
                     row.append(&b);

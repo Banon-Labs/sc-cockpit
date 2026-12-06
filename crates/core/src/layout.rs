@@ -1,6 +1,6 @@
 //! The dashboard's own layout settings (SPEC §6): which panels are popped out
-//! and to which corner, hidden or collapsed, and how long the click lock stays
-//! open. Stored as TOML
+//! and to which corner, hidden or collapsed, which status tiles show in what
+//! order, and how long the click lock stays open. Stored as TOML
 //! in `$XDG_CONFIG_HOME/sc-cockpit/layout.toml`; a missing file means defaults.
 
 use std::collections::BTreeMap;
@@ -69,6 +69,30 @@ pub struct Layout {
     /// Button actions per page, in order, when the user changed them.
     #[serde(default)]
     pub pages: BTreeMap<String, Vec<String>>,
+    /// The status tiles shown, in order, when the user changed them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiles: Option<Vec<String>>,
+}
+
+/// Show `item` if it is not in `list` (at the end), else take it out.
+pub fn toggle(list: &mut Vec<String>, item: &str) {
+    match list.iter().position(|x| x == item) {
+        Some(p) => {
+            list.remove(p);
+        }
+        None => list.push(item.to_owned()),
+    }
+}
+
+/// Move `item` `step` places (negative: earlier). False when it cannot move.
+pub fn shift(list: &mut [String], item: &str, step: i32) -> bool {
+    let Some(p) = list.iter().position(|x| x == item) else { return false };
+    let q = p as i64 + i64::from(step);
+    if q < 0 || q as usize >= list.len() {
+        return false;
+    }
+    list.swap(p, q as usize);
+    true
 }
 
 fn default_unlock() -> u32 {
@@ -77,7 +101,7 @@ fn default_unlock() -> u32 {
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { unlock_seconds: DEFAULT_UNLOCK_SECONDS, panels: BTreeMap::new(), pages: BTreeMap::new() }
+        Layout { unlock_seconds: DEFAULT_UNLOCK_SECONDS, panels: BTreeMap::new(), pages: BTreeMap::new(), tiles: None }
     }
 }
 
@@ -123,6 +147,20 @@ impl Layout {
         } else {
             self.pages.insert(page.to_owned(), buttons);
         }
+    }
+
+    /// The tiles to show, in order: the user's list without names no longer
+    /// known, else `default`.
+    pub fn tile_list(&self, default: &[String]) -> Vec<String> {
+        match &self.tiles {
+            Some(t) => t.iter().filter(|x| default.contains(x)).cloned().collect(),
+            None => default.to_vec(),
+        }
+    }
+
+    /// Store the tiles; the default list is stored by forgetting it.
+    pub fn set_tiles(&mut self, tiles: Vec<String>, default: &[String]) {
+        self.tiles = (tiles != default).then_some(tiles);
     }
 
     /// A missing file gives the defaults.
@@ -173,6 +211,40 @@ mod tests {
         seen.dedup();
         assert_eq!(seen.len(), 4);
         assert!(Corner::TopRight.top() && !Corner::TopRight.left());
+    }
+
+    #[test]
+    fn list_editing() {
+        let mut l: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        toggle(&mut l, "b");
+        assert_eq!(l, ["a", "c"]);
+        toggle(&mut l, "b");
+        assert_eq!(l, ["a", "c", "b"]);
+        assert!(shift(&mut l, "b", -1));
+        assert_eq!(l, ["a", "b", "c"]);
+        assert!(!shift(&mut l, "a", -1));
+        assert!(!shift(&mut l, "c", 1));
+        assert!(!shift(&mut l, "zz", 1));
+        assert_eq!(l, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn tiles_round_trip_and_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Layout::path(dir.path());
+        let def: Vec<String> = ["SHIP", "SPEED", "HEALTH"].map(String::from).to_vec();
+        let mut l = Layout::default();
+        assert_eq!(l.tile_list(&def), def);
+        l.set_tiles(vec!["HEALTH".into(), "SHIP".into()], &def);
+        l.save(&path).unwrap();
+        let back = Layout::load(&path).unwrap();
+        assert_eq!(back.tile_list(&def), ["HEALTH", "SHIP"]);
+        // A tile a later version dropped is ignored.
+        std::fs::write(&path, "tiles = [\"GONE\", \"SPEED\"]\n").unwrap();
+        assert_eq!(Layout::load(&path).unwrap().tile_list(&def), ["SPEED"]);
+        // Back to the defaults forgets the list.
+        l.set_tiles(def.clone(), &def);
+        assert_eq!(l, Layout::default());
     }
 
     #[test]

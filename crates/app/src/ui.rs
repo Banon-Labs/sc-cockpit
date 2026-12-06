@@ -234,6 +234,10 @@ pub struct Dashboard {
     tabs: Vec<(Context, gtk::Button)>,
     peek_note: gtk::Label,
     tiles: Vec<Tile>,
+    flow: gtk::FlowBox,
+    tile_editor: gtk::Box,
+    tile_edit_btn: gtk::Button,
+    editing_tiles: Cell<bool>,
     map: FieldMap,
     panels: Vec<Rc<Panel>>,
     ship_panel: Rc<Panel>,
@@ -413,7 +417,17 @@ impl Dashboard {
             flow.insert(&frame, -1);
             tiles.push(Tile { title, frame, value, note });
         }
-        let status_panel = Panel::new(shell.clone(), "status", "STATUS", &flow, None, false);
+        // The tile editor shows in place of the tiles while editing (SPEC §6).
+        let status_body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        status_body.append(&flow);
+        let tile_editor = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        tile_editor.set_visible(false);
+        status_body.append(&tile_editor);
+        let tile_edit_btn = gtk::Button::with_label("EDIT");
+        tile_edit_btn.add_css_class("hdr-btn");
+        tile_edit_btn.set_focus_on_click(false);
+        tile_edit_btn.set_tooltip_text(Some("choose and order the tiles"));
+        let status_panel = Panel::new(shell.clone(), "status", "STATUS", &status_body, Some(tile_edit_btn.upcast_ref()), false);
         root.append(status_panel.slot());
 
         let ship = ShipView::new();
@@ -445,6 +459,10 @@ impl Dashboard {
             tabs,
             peek_note,
             tiles,
+            flow,
+            tile_editor,
+            tile_edit_btn,
+            editing_tiles: Cell::new(false),
             map,
             panels,
             ship_panel,
@@ -506,6 +524,12 @@ impl Dashboard {
                 Err(e) => eprintln!("channel: {e}"),
             }
         });
+        let w = Rc::downgrade(&d);
+        d.tile_edit_btn.connect_clicked(move |_| {
+            let Some(d) = w.upgrade() else { return };
+            d.editing_tiles.set(!d.editing_tiles.get());
+            d.render_tile_editor();
+        });
         for p in &d.panels {
             let w = Rc::downgrade(&d);
             p.connect_hidden(move || {
@@ -535,13 +559,110 @@ impl Dashboard {
                 p.restore();
             }
             d.update_show_hidden();
+            d.arrange_tiles();
+            d.render_tile_editor();
             if let Some(sw) = d.switcher.borrow().as_ref() {
                 d.shown.set(None);
                 d.apply_page(sw.shown(), sw.auto(), sw.peeking());
             }
         });
+        d.arrange_tiles();
         d.apply_page(Context::Vehicle, Context::Vehicle, false);
         d
+    }
+
+    fn default_tiles() -> Vec<String> {
+        TILES.iter().map(|(t, _)| (*t).to_owned()).collect()
+    }
+
+    /// The tiles the user shows, in order.
+    fn chosen_tiles(&self) -> Vec<String> {
+        self.shell.layout.borrow().tile_list(&Self::default_tiles())
+    }
+
+    fn store_tiles(self: &Rc<Self>, list: Vec<String>) {
+        self.shell.layout.borrow_mut().set_tiles(list, &Self::default_tiles());
+        self.shell.save();
+        self.arrange_tiles();
+        self.render_tile_editor();
+    }
+
+    /// Put the tiles in the user's order (hidden ones last) and show the right ones.
+    fn arrange_tiles(&self) {
+        let chosen = self.chosen_tiles();
+        let rank = |t: &str| chosen.iter().position(|x| x == t).unwrap_or(usize::MAX);
+        let mut order: Vec<&Tile> = self.tiles.iter().collect();
+        order.sort_by_key(|t| rank(t.title));
+        for t in &order {
+            self.flow.remove(&t.frame);
+        }
+        for t in &order {
+            self.flow.insert(&t.frame, -1);
+        }
+        self.apply_tile_visibility(self.shown.get().unwrap_or(Context::Vehicle));
+    }
+
+    /// A tile shows when the user keeps it and the page uses it.
+    fn apply_tile_visibility(&self, page: Context) {
+        let chosen = self.chosen_tiles();
+        for t in &self.tiles {
+            let on = chosen.iter().any(|x| x == t.title) && (page == Context::Vehicle || ON_FOOT_TILES.contains(&t.title));
+            if let Some(child) = t.frame.parent() {
+                child.set_visible(on);
+            }
+        }
+    }
+
+    /// The tile editor: click a tile to show or hide it, arrows to move it.
+    fn render_tile_editor(self: &Rc<Self>) {
+        let editing = self.editing_tiles.get();
+        self.tile_edit_btn.set_label(if editing { "DONE" } else { "EDIT" });
+        self.flow.set_visible(!editing);
+        self.tile_editor.set_visible(editing);
+        while let Some(ch) = self.tile_editor.first_child() {
+            self.tile_editor.remove(&ch);
+        }
+        if !editing {
+            return;
+        }
+        self.tile_editor.append(&label("click a tile to show or hide it, arrows to move it; RESET LAYOUT restores them all", "tile-note"));
+        let chosen = self.chosen_tiles();
+        let rest: Vec<String> = Self::default_tiles().into_iter().filter(|t| !chosen.contains(t)).collect();
+        for (i, title) in chosen.iter().chain(rest.iter()).enumerate() {
+            let on = i < chosen.len();
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let toggle = gtk::Button::with_label(&format!("{} {title}", if on { "■" } else { "□" }));
+            toggle.add_css_class("hdr-btn");
+            toggle.set_focus_on_click(false);
+            toggle.set_hexpand(true);
+            toggle.set_tooltip_text(Some(if on { "shown: click to hide" } else { "hidden: click to show" }));
+            let (w, t) = (Rc::downgrade(self), title.clone());
+            toggle.connect_clicked(move |_| {
+                let Some(d) = w.upgrade() else { return };
+                let mut list = d.chosen_tiles();
+                sc_cockpit_core::layout::toggle(&mut list, &t);
+                d.store_tiles(list);
+            });
+            row.append(&toggle);
+            if on {
+                for (text, step) in [("◀", -1i32), ("▶", 1)] {
+                    let b = gtk::Button::with_label(text);
+                    b.add_css_class("hdr-btn");
+                    b.set_focus_on_click(false);
+                    b.set_tooltip_text(Some(if step < 0 { "move earlier" } else { "move later" }));
+                    let (w, t) = (Rc::downgrade(self), title.clone());
+                    b.connect_clicked(move |_| {
+                        let Some(d) = w.upgrade() else { return };
+                        let mut list = d.chosen_tiles();
+                        if sc_cockpit_core::layout::shift(&mut list, &t, step) {
+                            d.store_tiles(list);
+                        }
+                    });
+                    row.append(&b);
+                }
+            }
+            self.tile_editor.append(&row);
+        }
     }
 
     pub fn root(&self) -> &gtk::Box {
@@ -654,12 +775,7 @@ impl Dashboard {
         if peeking {
             self.peek_note.set_text(&format!("peeking at {} (you are {}); the page follows you again when you {}", shown.title(), auto.title().to_lowercase(), if auto == Context::OnFoot { "sit down" } else { "get up" }));
         }
-        for t in &self.tiles {
-            let on = shown == Context::Vehicle || ON_FOOT_TILES.contains(&t.title);
-            if let Some(child) = t.frame.parent() {
-                child.set_visible(on);
-            }
-        }
+        self.apply_tile_visibility(shown);
         self.ship_panel.set_shown(shown == Context::Vehicle && !social);
         for p in &self.panels {
             if p.name == "status" || p.name == "controls" {
