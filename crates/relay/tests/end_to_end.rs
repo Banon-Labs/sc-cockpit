@@ -58,13 +58,17 @@ async fn friends_and_party_end_to_end() {
     assert_eq!(public, bob.public());
     let ab = seal::pair_key(&alice, &public).unwrap();
     let aad = seal::direct_aad(&alice.public().identity, &public.identity);
-    let req = postcard::to_stdvec(&Direct::FriendRequest { name: "Alice".into() }).unwrap();
+    let req = postcard::to_stdvec(&Direct::FriendRequest).unwrap();
     send(&mut a, &ClientMsg::Direct { to: public.identity, blob: seal::seal(&ab, &aad, &req) }).await;
     let ServerMsg::DirectFrom { from, blob } = recv(&mut b).await else { panic!() };
-    assert!(!blob.windows(5).any(|w| w == b"Alice"), "the relay saw only sealed bytes");
     let ba = seal::pair_key(&bob, &from).unwrap();
     let opened = seal::open(&ba, &seal::direct_aad(&from.identity, &bob.public().identity), &blob).unwrap();
-    assert_eq!(postcard::from_bytes::<Direct>(&opened).unwrap(), Direct::FriendRequest { name: "Alice".into() });
+    assert_eq!(postcard::from_bytes::<Direct>(&opened).unwrap(), Direct::FriendRequest);
+    // After acceptance the name travels sealed: the relay never sees it.
+    let name = postcard::to_stdvec(&Direct::Name { name: "Alice".into() }).unwrap();
+    send(&mut a, &ClientMsg::Direct { to: public.identity, blob: seal::seal(&ab, &aad, &name) }).await;
+    let ServerMsg::DirectFrom { blob, .. } = recv(&mut b).await else { panic!() };
+    assert!(!blob.windows(5).any(|w| w == b"Alice"), "the relay saw only sealed bytes");
 
     // Alice makes a party; Bob asks to join with the code; Alice admits him.
     send(&mut a, &ClientMsg::CreateParty { open: true }).await;

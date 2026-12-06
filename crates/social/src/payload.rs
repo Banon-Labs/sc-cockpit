@@ -56,8 +56,13 @@ pub enum Away {
 /// Between two friends, sealed with their pair key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Direct {
-    FriendRequest { name: String },
+    /// Carries no name: a display name is seen only by accepted friends
+    /// (SPEC §8). The requester sends `Name` once accepted.
+    FriendRequest,
     FriendAccept { name: String },
+    /// A friend's display name: from the requester right after acceptance,
+    /// and from anyone after a rename. Taken only from friends.
+    Name { name: String },
     FriendDecline,
     Unfriend,
     Status { away: Away, in_party: bool, joinable: Option<String> },

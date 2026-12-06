@@ -66,7 +66,10 @@ impl PartyState {
 pub enum Event {
     Welcome,
     Refused(String),
-    FriendRequest { from: Public, name: String },
+    /// Someone asks to be friends; their name comes only after accepting.
+    FriendRequest { from: Public },
+    /// A friend's display name arrived or changed.
+    FriendRenamed(Key),
     FriendAdded(Friend),
     FriendRemoved(Key),
     FriendDeclined(Key),
@@ -120,7 +123,7 @@ pub struct Session {
     pub blocked: BTreeSet<Key>,
     pub friends: BTreeMap<Key, Friend>,
     /// Friend requests received and not yet answered.
-    pub requests: BTreeMap<Key, (Public, String)>,
+    pub requests: BTreeMap<Key, Public>,
     /// Lookups sent, waiting for `Found`; a request is sent when it comes.
     lookups: usize,
     /// Identities we sent a friend request to.
@@ -177,8 +180,8 @@ impl Session {
     }
 
     pub fn accept_friend(&mut self, who: &Key) -> Out {
-        let Some((public, name)) = self.requests.remove(who) else { return (vec![], vec![]) };
-        let f = Friend { public, name, org: String::new() };
+        let Some(public) = self.requests.remove(who) else { return (vec![], vec![]) };
+        let f = Friend { public, name: String::new(), org: String::new() };
         self.friends.insert(*who, f.clone());
         let mut msgs: Vec<ClientMsg> = self.direct(&public, &Direct::FriendAccept { name: self.name.clone() }).into_iter().collect();
         msgs.push(self.watch());
@@ -186,7 +189,7 @@ impl Session {
     }
 
     pub fn decline_friend(&mut self, who: &Key) -> Vec<ClientMsg> {
-        self.requests.remove(who).and_then(|(p, _)| self.direct(&p, &Direct::FriendDecline)).into_iter().collect()
+        self.requests.remove(who).and_then(|p| self.direct(&p, &Direct::FriendDecline)).into_iter().collect()
     }
 
     pub fn unfriend(&mut self, who: &Key) -> Out {
@@ -228,6 +231,12 @@ impl Session {
 
     pub fn unblock(&mut self, who: &Key) {
         self.blocked.remove(who);
+    }
+
+    /// Our display name for a friend (sent when they come online, so a
+    /// rename reaches them). `None` for someone who is not a friend.
+    pub fn name_to(&self, who: &Key) -> Option<ClientMsg> {
+        self.to_friend(who, &Direct::Name { name: self.name.clone() })
     }
 
     /// Send a direct payload (status, invite, beacon) to one friend.
@@ -319,7 +328,7 @@ impl Session {
                         evs.push(Event::LookupBlocked);
                     } else if public.identity != me && !self.friends.contains_key(&public.identity) {
                         self.asked.insert(public.identity);
-                        msgs.extend(self.direct(&public, &Direct::FriendRequest { name: self.name.clone() }));
+                        msgs.extend(self.direct(&public, &Direct::FriendRequest));
                     }
                 }
             }
@@ -339,16 +348,24 @@ impl Session {
                 let friend = self.friends.contains_key(&from.identity);
                 let in_party = self.parties.values().any(|p| p.members.iter().any(|m| m.identity == from.identity));
                 match d {
-                    Direct::FriendRequest { name } if !friend => {
-                        let name = clean_name(&name);
-                        self.requests.insert(from.identity, (from, name.clone()));
-                        evs.push(Event::FriendRequest { from, name });
+                    Direct::FriendRequest if !friend => {
+                        self.requests.insert(from.identity, from);
+                        evs.push(Event::FriendRequest { from });
                     }
                     Direct::FriendAccept { name } if self.asked.remove(&from.identity) => {
                         let f = Friend { public: from, name: clean_name(&name), org: String::new() };
                         self.friends.insert(from.identity, f.clone());
+                        // Now a friend: they may see our name.
+                        msgs.extend(self.direct(&from, &Direct::Name { name: self.name.clone() }));
                         msgs.push(self.watch());
                         evs.push(Event::FriendAdded(f));
+                    }
+                    Direct::Name { name } if friend => {
+                        let name = clean_name(&name);
+                        if let Some(f) = self.friends.get_mut(&from.identity).filter(|f| f.name != name) {
+                            f.name = name;
+                            evs.push(Event::FriendRenamed(from.identity));
+                        }
                     }
                     Direct::FriendDecline if self.asked.remove(&from.identity) => evs.push(Event::FriendDeclined(from.identity)),
                     Direct::Unfriend if friend => {
@@ -491,10 +508,14 @@ mod tests {
         let ClientMsg::Direct { blob, .. } = beacon else { panic!() };
         let (_, evs) = sa.on_server(ServerMsg::DirectFrom { from: bp, blob });
         assert!(evs.is_empty(), "beacon from a stranger is dropped");
-        let req = sb.direct(&ap, &Direct::FriendRequest { name: "B\u{200B}ob".into() }).unwrap();
+        // A name from a stranger is not taken.
+        let name = sb.direct(&ap, &Direct::Name { name: "Bob".into() }).unwrap();
+        let ClientMsg::Direct { blob, .. } = name else { panic!() };
+        assert!(sa.on_server(ServerMsg::DirectFrom { from: bp, blob }).1.is_empty());
+        let req = sb.direct(&ap, &Direct::FriendRequest).unwrap();
         let ClientMsg::Direct { blob, .. } = req else { panic!() };
         let (_, evs) = sa.on_server(ServerMsg::DirectFrom { from: bp, blob });
-        assert_eq!(evs, vec![Event::FriendRequest { from: bp, name: "Bob".into() }]);
+        assert_eq!(evs, vec![Event::FriendRequest { from: bp }]);
         // An accept we did not ask for is ignored.
         let acc = sb.direct(&ap, &Direct::FriendAccept { name: "B".into() }).unwrap();
         let ClientMsg::Direct { blob, .. } = acc else { panic!() };

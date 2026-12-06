@@ -523,9 +523,9 @@ impl Social {
 
         b.append(&label("FRIENDS", "section"));
         b.append(&self.field(3));
-        for (public, name) in &v.requests {
+        for public in &v.requests {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let l = label(&format!("{name} #{} wants to be friends", sc_cockpit_social::codes::tag(&public.identity)), "btn-label");
+            let l = label(&format!("#{} wants to be friends (name shown after you accept)", sc_cockpit_social::codes::tag(&public.identity)), "btn-label");
             l.set_hexpand(true);
             row.append(&l);
             row.append(&self.act("ACCEPT", Cmd::AcceptFriend(public.identity)));

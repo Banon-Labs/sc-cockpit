@@ -61,8 +61,11 @@ first.
   sealing keys, salted with both identity keys in sorted order. The relay
   delivers it as `DirectFrom { from, blob }` if `to` is online, else replies
   `Undelivered { to }`. Nothing is queued.
-- Inside the blob (`payload::Direct` in `crates/social`): friend request,
-  accept, decline, unfriend, status (online/away, in a party, joinable),
+- Inside the blob (`payload::Direct` in `crates/social`): friend request
+  (no name in it: display names are seen only by accepted friends, SPEC
+  SS8), accept (with the accepter's name), name (the requester's name,
+  sent once the accept arrives, and to each friend when they come online so
+  renames reach them; taken only from friends), decline, unfriend, status (online/away, in a party, joinable),
   invite (party id and code, expires after 10 minutes), join request for a
   private party, beacon.
 - `Watch { identities }` -> the relay sends `Presence { identity, online }` now

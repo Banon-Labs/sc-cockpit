@@ -88,7 +88,7 @@ pub struct View {
     pub link: Link,
     pub my_code: String,
     pub friends: Vec<(Friend, bool)>,
-    pub requests: Vec<(Public, String)>,
+    pub requests: Vec<Public>,
     pub parties: Vec<PartyView>,
     pub join_requests: Vec<(PartyId, Public)>,
     /// Newest last.
@@ -116,7 +116,7 @@ struct Ui {
 
 fn label(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>, k: &Key) -> String {
     let tag = codes::tag(k);
-    let name = statuses.map(|s| s.name.clone()).filter(|n| !n.is_empty()).or_else(|| friends.get(k).map(|f| f.name.clone()));
+    let name = statuses.map(|s| s.name.clone()).filter(|n| !n.is_empty()).or_else(|| friends.get(k).map(|f| f.name.clone()).filter(|n| !n.is_empty()));
     // The org tag is the user's own local note about a friend.
     let org = friends.get(k).map(|f| f.org.as_str()).filter(|o| !o.is_empty()).map(|o| format!(" [{o}]")).unwrap_or_default();
     match name {
@@ -308,9 +308,14 @@ async fn session(
                         Event::Welcome => ui.link = Link::Online,
                         Event::Refused(r) => return Err(format!("relay refused: {r}")),
                         Event::Presence { identity, online } => {
-                            ui.online.insert(identity, online);
+                            let was = ui.online.insert(identity, online).unwrap_or(false);
+                            if online && !was && visible {
+                                // A friend came online: our current name (renames reach them this way).
+                                out.extend(s.name_to(&identity));
+                            }
                         }
-                        Event::FriendRequest { name, .. } => notice(ui, format!("friend request from {name}")),
+                        Event::FriendRequest { from } => notice(ui, format!("friend request from #{} (their name shows once you accept)", codes::tag(&from.identity))),
+                        Event::FriendRenamed(_) => friends_changed = true,
                         Event::FriendAdded(f) => {
                             friends_changed = true;
                             notice(ui, format!("{} is now a friend", f.name));

@@ -139,12 +139,18 @@ fn friends_party_and_key_roll() {
     // Friends: Ann adds Ben by code, Ben accepts.
     let m = n.s.get_mut(&a).unwrap().add_friend(&codes::friend_code(&b));
     n.send(a, m);
-    assert!(n.take(b).iter().any(|e| matches!(e, Event::FriendRequest { name, .. } if name == "Ann")));
+    // The request carries no name: Ben sees only Ann's tag until he accepts.
+    assert!(n.take(b).iter().any(|e| matches!(e, Event::FriendRequest { from } if from.identity == a)));
+    assert!(n.s[&b].requests.contains_key(&a));
     let (msgs, _) = n.s.get_mut(&b).unwrap().accept_friend(&a);
+    assert_eq!(n.s[&b].friends[&a].name, "", "no name before acceptance");
     for m in msgs {
         n.send(b, m);
     }
     assert!(n.take(a).iter().any(|e| matches!(e, Event::FriendAdded(f) if f.name == "Ben")));
+    // Accepted: Ann's name follows.
+    assert!(n.take(b).contains(&Event::FriendRenamed(a)));
+    assert_eq!(n.s[&b].friends[&a].name, "Ann");
     assert!(n.s[&a].friends.contains_key(&b) && n.s[&b].friends.contains_key(&a));
 
     // Party: Ann leads, Ben and Cal join by code and are admitted.
