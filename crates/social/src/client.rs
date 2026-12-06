@@ -84,6 +84,7 @@ pub enum Event {
     /// A friend asks to join our party (`Direct::AskToJoin`).
     AskToJoin { from: Key, party: PartyId },
     Invite { from: Key, party: PartyId, code: Option<String>, expires_s: u32 },
+    /// `party`: the sender's party (the one it came through, for a party beacon).
     Beacon { from: Key, party: Option<PartyId>, kind: BeaconKind },
     PartyCreated(PartyId),
     JoinPending,
@@ -252,9 +253,15 @@ impl Session {
     /// Our status for friends: away or not, and the party we are in (the
     /// first one, preferring one we lead) and whether it is open.
     pub fn my_status(&self, away: Away) -> Direct {
+        let pick = self.my_party();
+        Direct::Status { away, party: pick.map(|(p, _)| p), open: pick.is_some_and(|(_, open)| open) }
+    }
+
+    /// The party we show friends (the first we lead, else the first) and whether it is open.
+    fn my_party(&self) -> Option<(PartyId, bool)> {
         let me = self.me.public().identity;
         let pick = self.parties.iter().find(|(_, p)| p.leader == Some(me)).or_else(|| self.parties.iter().next());
-        Direct::Status { away, party: pick.map(|(id, _)| *id), open: pick.is_some_and(|(_, p)| p.code.is_some()) }
+        pick.map(|(id, p)| (*id, p.code.is_some()))
     }
 
     /// Join a friend's open party in one step: a join request by its id (the
@@ -262,9 +269,27 @@ impl Session {
     /// open party or we are already in it.
     pub fn join_friend(&self, who: &Key) -> Vec<ClientMsg> {
         match self.friend_status.get(who) {
-            Some(FriendStatus { party: Some(p), open: true, .. }) if self.friends.contains_key(who) && !self.parties.contains_key(p) => vec![ClientMsg::JoinById { party: *p }],
+            Some(FriendStatus { party: Some(p), .. }) => self.ask_to_join(who, p),
             _ => vec![],
         }
+    }
+
+    /// Ask to join `party`, which friend `via` is in (their open or private
+    /// party, or the party a beacon of theirs named): a join request by id
+    /// for the leader to approve, and `AskToJoin` to the friend so they can
+    /// vouch for us. Nothing if `via` is not a friend or we are already in.
+    pub fn ask_to_join(&self, via: &Key, party: &PartyId) -> Vec<ClientMsg> {
+        if !self.friends.contains_key(via) || self.parties.contains_key(party) {
+            return vec![];
+        }
+        let mut out = vec![ClientMsg::JoinById { party: *party }];
+        out.extend(self.to_friend(via, &Direct::AskToJoin { party: *party }));
+        out
+    }
+
+    /// A beacon for friends: kind, and our party so accepting can join it.
+    pub fn beacon(&self, kind: BeaconKind) -> Direct {
+        Direct::Beacon { kind, party: self.my_party().map(|(p, _)| p) }
     }
 
     /// Our display name for a friend (sent when they come online, so a
@@ -420,7 +445,8 @@ impl Session {
                             evs.push(Event::PartyChanged(party));
                         }
                     }
-                    Direct::Beacon { kind } if friend || in_party => evs.push(Event::Beacon { from: from.identity, party: None, kind }),
+                    Direct::Beacon { kind, party } if friend || in_party => evs.push(Event::Beacon { from: from.identity, party, kind }),
+                    Direct::AskToJoin { party } if friend && self.parties.contains_key(&party) => evs.push(Event::AskToJoin { from: from.identity, party }),
                     Direct::Invite { party, code, expires_s } if friend && !self.parties.contains_key(&party) => {
                         let secs = expires_s.min(INVITE_SECS);
                         self.invites.retain(|i| !(i.from == from.identity && i.party == party));
@@ -559,7 +585,7 @@ mod tests {
         let (ap, bp) = (a.public(), b.public());
         let mut sa = Session::new(a, "A", vec![]);
         let sb = Session::new(b, "B", vec![]);
-        let beacon = sb.direct(&ap, &Direct::Beacon { kind: BeaconKind::Fuel }).unwrap();
+        let beacon = sb.direct(&ap, &Direct::Beacon { kind: BeaconKind::Fuel, party: None }).unwrap();
         let ClientMsg::Direct { blob, .. } = beacon else { panic!() };
         let (_, evs) = sa.on_server(ServerMsg::DirectFrom { from: bp, blob });
         assert!(evs.is_empty(), "beacon from a stranger is dropped");

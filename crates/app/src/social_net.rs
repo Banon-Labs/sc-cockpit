@@ -48,6 +48,9 @@ pub enum Cmd {
     DeclineInvite(Key, PartyId),
     /// Ask to join the party a friend is in (one step; the leader approves).
     JoinFriend(Key),
+    /// Answer a friend's beacon by asking to join their party.
+    AcceptBeacon(Key, PartyId),
+    DismissBeacon(Key),
     /// Which beacon categories to receive (changed without reconnecting).
     Receive(BeaconReceive),
 }
@@ -77,6 +80,15 @@ pub struct PartyView {
     pub members: Vec<MemberView>,
 }
 
+/// A friend's beacon that names their party.
+#[derive(Debug, Clone)]
+pub struct BeaconView {
+    pub from: Key,
+    pub label: String,
+    pub kind: BeaconKind,
+    pub party: PartyId,
+}
+
 /// A party invite from a friend, with the seconds left to answer it.
 #[derive(Debug, Clone)]
 pub struct InviteView {
@@ -90,6 +102,8 @@ pub struct InviteView {
 pub struct View {
     pub blocked: Vec<Key>,
     pub invites: Vec<InviteView>,
+    /// Beacons from friends that can be answered by joining their party.
+    pub beacons: Vec<BeaconView>,
     pub link: Link,
     pub my_code: String,
     pub friends: Vec<(Friend, bool)>,
@@ -122,6 +136,8 @@ struct Ui {
     away: Away,
     /// The status last sent to friends.
     friend_status_sent: Option<Direct>,
+    /// Beacons from friends naming a party we could join: (from, kind, party, until).
+    beacons: Vec<(Key, BeaconKind, PartyId, std::time::Instant)>,
 }
 
 fn label(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>, k: &Key) -> String {
@@ -163,6 +179,12 @@ fn view(s: &Session, ui: &Ui) -> View {
     let now = std::time::Instant::now();
     View {
         blocked: s.blocked.iter().copied().collect(),
+        beacons: ui
+            .beacons
+            .iter()
+            .filter(|(_, _, p, until)| *until > now && !s.parties.contains_key(p))
+            .map(|(from, kind, party, _)| BeaconView { from: *from, label: label(&s.friends, None, from), kind: *kind, party: *party })
+            .collect(),
         invites: s
             .invites
             .iter()
@@ -248,7 +270,7 @@ async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_chann
     let Config { relay, name, visible, identity, data, friends_path, receive } = cfg;
     let mut s = Session::new(identity, &name, data.friends);
     s.blocked = data.blocked.into_iter().collect();
-    let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive, away: Away::Online, friend_status_sent: None };
+    let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive, away: Away::Online, friend_status_sent: None, beacons: Vec::new() };
     let mut delay = Duration::from_secs(2);
     loop {
         ui.link = Link::Connecting;
@@ -321,7 +343,9 @@ async fn session(
     let mut beat = tokio::time::interval(Duration::from_secs(5));
     loop {
         let mut out: Vec<ClientMsg> = Vec::new();
-        s.tick(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        s.tick(now);
+        ui.beacons.retain(|(.., until)| *until > now);
         tokio::select! {
             _ = beat.tick() => {}
             incoming = ws.next() => {
@@ -366,11 +390,17 @@ async fn session(
                         Event::NoSuchParty => notice(ui, "no party with that code".into()),
                         Event::Declined(_) => notice(ui, "the leader declined your join request".into()),
                         Event::PartyGone(_) => notice(ui, "you are no longer in the party".into()),
-                        Event::Beacon { from, kind, .. } => {
+                        Event::Beacon { from, kind, party } => {
                             if let Some(n) = beacon_notice(ui.receive, &s.friends, &from, kind) {
                                 notice(ui, n);
+                                // A friend's beacon naming a party we are not in: ACCEPT asks to join it.
+                                if let Some(p) = party.filter(|p| !s.parties.contains_key(p) && s.friends.contains_key(&from)) {
+                                    ui.beacons.retain(|(f, ..)| *f != from);
+                                    ui.beacons.push((from, kind, p, std::time::Instant::now() + Duration::from_secs(sc_cockpit_social::client::INVITE_SECS.into())));
+                                }
                             }
                         }
+                        Event::AskToJoin { from, .. } => notice(ui, format!("{} asks to join your party; the leader approves", label(&s.friends, None, &from))),
                         Event::Invite { from, .. } => notice(ui, format!("{} invites you to a party (answer on the SOCIAL page within 10 minutes)", label(&s.friends, None, &from))),
                         Event::Preset { party, from, index } => {
                             let st = s.parties.get(&party).and_then(|p| p.statuses.get(&from));
@@ -470,7 +500,7 @@ async fn session(
                         }
                         for f in s.friends.keys().copied().collect::<Vec<_>>() {
                             if ui.online.get(&f).copied().unwrap_or(false) {
-                                out.extend(s.to_friend(&f, &Direct::Beacon { kind }));
+                                out.extend(s.to_friend(&f, &s.beacon(kind)));
                             }
                         }
                     }
@@ -490,10 +520,15 @@ async fn session(
                     Cmd::JoinFriend(k) => {
                         let m = s.join_friend(&k);
                         if m.is_empty() {
-                            notice(ui, "that friend is not in an open party now".into());
+                            notice(ui, "that friend is not in a party now".into());
                         }
                         out.extend(m);
                     }
+                    Cmd::AcceptBeacon(from, party) => {
+                        ui.beacons.retain(|(f, ..)| *f != from);
+                        out.extend(s.ask_to_join(&from, &party));
+                    }
+                    Cmd::DismissBeacon(from) => ui.beacons.retain(|(f, ..)| *f != from),
                 }
             }
         }

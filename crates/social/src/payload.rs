@@ -72,8 +72,12 @@ pub enum Direct {
     Invite { party: PartyId, code: Option<String>, expires_s: u32 },
     /// The leader hands a member the party key for an epoch.
     PartyKey { party: PartyId, epoch: u32, key: SecretKey },
+    /// To a friend who is in `party`: we are asking the leader to let us in
+    /// (by `JoinById`); they may vouch for us. Only from friends.
     AskToJoin { party: PartyId },
-    Beacon { kind: BeaconKind },
+    /// A help request. `party`: the sender's party, so accepting it can ask
+    /// to join (SPEC §8: accepting a beacon joins the sender's party).
+    Beacon { kind: BeaconKind, party: Option<PartyId> },
 }
 
 /// Shared status of a party member. `None` fields are hidden by the member

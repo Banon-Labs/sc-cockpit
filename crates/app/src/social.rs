@@ -431,6 +431,18 @@ impl Social {
             row.append(&self.act("DECLINE", Cmd::DeclineInvite(i.from, i.party)));
             b.append(&row);
         }
+        // Friends' beacons that name their party: accepting asks to join it.
+        for bc in &v.beacons {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let l = label(&format!("{} needs help: {}", bc.label, social_net::beacon_name(bc.kind)), "btn-label");
+            l.set_hexpand(true);
+            row.append(&l);
+            let a = self.act("ACCEPT", Cmd::AcceptBeacon(bc.from, bc.party));
+            a.set_tooltip_text(Some("ask to join their party; the leader approves"));
+            row.append(&a);
+            row.append(&self.act("DISMISS", Cmd::DismissBeacon(bc.from)));
+            b.append(&row);
+        }
     }
 
     fn render_small(&self) {
@@ -617,11 +629,11 @@ impl Social {
             if let (Some(p), true) = (party, *online) {
                 row.append(&self.act("INVITE", Cmd::Invite(f.public.identity, p)));
             }
-            if let Some(FriendStatus { party: Some(fp), open: true, .. }) = fs
+            if let Some(FriendStatus { party: Some(fp), open, .. }) = fs
                 && !v.parties.iter().any(|p| p.id == *fp)
             {
-                let j = self.act("JOIN PARTY", Cmd::JoinFriend(f.public.identity));
-                j.set_tooltip_text(Some("ask to join their open party; the leader approves"));
+                let j = self.act(if *open { "JOIN PARTY" } else { "ASK TO JOIN" }, Cmd::JoinFriend(f.public.identity));
+                j.set_tooltip_text(Some(if *open { "ask to join their open party; the leader approves" } else { "ask the leader of their private party to let you in" }));
                 row.append(&j);
             }
             let (w, k) = (self.weak(), f.public.identity);

@@ -8,7 +8,7 @@ use sc_cockpit_relay::hub::Hub;
 use sc_cockpit_social::client::{Event, FriendStatus, Session};
 use sc_cockpit_social::codes;
 use sc_cockpit_social::identity::Identity;
-use sc_cockpit_social::payload::{Away, Direct, MemberStatus, PartyMsg};
+use sc_cockpit_social::payload::{Away, BeaconKind, Direct, MemberStatus, PartyMsg};
 use sc_cockpit_social::wire::ClientMsg;
 use sc_cockpit_social::{Key, PartyId};
 
@@ -282,13 +282,60 @@ fn friends_see_status_and_join_an_open_party_in_one_step() {
     assert_eq!(n.s[&b].friend_status[&a], FriendStatus { away: Away::Online, party: Some(party), open: true });
     // One step: JOIN sends a request the leader still approves.
     let msgs = n.s[&b].join_friend(&a);
-    assert_eq!(msgs, vec![ClientMsg::JoinById { party }]);
+    assert_eq!(msgs[0], ClientMsg::JoinById { party });
+    assert_eq!(msgs.len(), 2, "and AskToJoin to the friend");
     n.sends(b, msgs);
-    assert!(n.take(a).iter().any(|e| matches!(e, Event::JoinRequest { from, .. } if from.identity == b)));
+    let ev = n.take(a);
+    assert!(ev.iter().any(|e| matches!(e, Event::JoinRequest { from, .. } if from.identity == b)));
+    assert!(ev.contains(&Event::AskToJoin { from: b, party }));
     assert!(!n.s[&b].parties.contains_key(&party), "not in before the leader admits");
     assert!(n.take(b).contains(&Event::JoinPending));
     // The same status again is no event.
     let m = n.s[&a].to_friend(&b, &n.s[&a].my_status(Away::Online)).unwrap();
     n.send(a, m);
     assert!(n.take(b).is_empty());
+}
+
+#[test]
+fn ask_to_join_a_private_party_and_answer_a_beacon() {
+    let mut n = Net::new();
+    let (a, b, c, d) = (n.add("Ann"), n.add("Ben"), n.add("Cal"), n.add("Dan"));
+    n.befriend(a, b);
+    n.befriend(b, c);
+    n.befriend(a, d);
+    // Ann leads a private party; Ben is in it.
+    let party = n.party(a, false);
+    let m = n.s.get_mut(&a).unwrap().invite(&b, &party);
+    n.sends(a, m);
+    let m = n.s.get_mut(&b).unwrap().accept_invite(&a, &party).unwrap();
+    n.send(b, m);
+    assert!(n.s[&b].parties.contains_key(&party));
+
+    // Cal (Ben's friend, a stranger to Ann) sees Ben in a private party and asks.
+    let st = n.s[&b].my_status(Away::Online);
+    assert_eq!(st, Direct::Status { away: Away::Online, party: Some(party), open: false });
+    let m = n.s[&b].to_friend(&c, &st).unwrap();
+    n.send(b, m);
+    n.take(a);
+    n.take(b);
+    let m = n.s[&c].join_friend(&b);
+    n.sends(c, m);
+    assert!(n.take(b).contains(&Event::AskToJoin { from: c, party }), "Ben hears who asks");
+    assert!(n.take(a).iter().any(|e| matches!(e, Event::JoinRequest { from, .. } if from.identity == c)), "the leader decides");
+    assert!(!n.s[&c].parties.contains_key(&party));
+    n.send(a, ClientMsg::Admit { party, member: c });
+    assert!(n.s[&c].parties[&party].epoch().is_some());
+
+    // Ann sends a beacon to her friend Dan; it names her party, and accepting asks to join it.
+    let beacon = n.s[&a].beacon(BeaconKind::Medical);
+    assert_eq!(beacon, Direct::Beacon { kind: BeaconKind::Medical, party: Some(party) });
+    let m = n.s[&a].to_friend(&d, &beacon).unwrap();
+    n.send(a, m);
+    let got = n.take(d);
+    assert!(got.contains(&Event::Beacon { from: a, party: Some(party), kind: BeaconKind::Medical }));
+    let m = n.s[&d].ask_to_join(&a, &party);
+    n.sends(d, m);
+    assert!(n.take(a).iter().any(|e| matches!(e, Event::JoinRequest { from, .. } if from.identity == d)));
+    // Not a friend: nothing is sent.
+    assert!(n.s[&c].ask_to_join(&d, &party).is_empty());
 }

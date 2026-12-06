@@ -71,8 +71,15 @@ first.
   and whether it is open; sent to online friends whenever it changes, not
   at all while appearing offline; a friend's JOIN PARTY then sends
   `JoinById`, which the leader still approves),
-  invite (party id and code, expires after 10 minutes), join request for a
-  private party, beacon.
+  invite (party id and code, expires after 10 minutes), ask-to-join, beacon.
+- Joining a friend's party (open or private, SPEC SS8): the asker sends
+  `JoinById` for the party id from the friend's status, so the relay queues
+  an ordinary join request for the leader, and `AskToJoin { party }` to the
+  friend, who is told (and, see below, can vouch). The leader always
+  decides.
+- Beacons to friends carry the sender's party id (or none). Accepting one
+  does the same as joining a friend's party: `JoinById` plus `AskToJoin` to
+  the sender; the leader approves. Party beacons go inside `ToParty`.
 - `Watch { identities }` -> the relay sends `Presence { identity, online }` now
   and on every change for those keys (online means connected and visible).
   The relay learns the watcher's friend list this way; SPEC SS8 accepts that.
