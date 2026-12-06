@@ -39,6 +39,55 @@ impl State {
 
 type Shared = Arc<Mutex<State>>;
 
+/// Why a connection ended, as a fixed category. Library error texts are never
+/// logged: they can carry sizes (tungstenite's "Message too long: N > M"),
+/// addresses (I/O errors) or certificate details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    TlsFailed,
+    TlsTimeout,
+    Handshake,
+    TooLarge,
+    Protocol,
+    Io,
+    Closed,
+    Undecodable,
+    TextFrame,
+    Random,
+    Other,
+}
+
+impl Ended {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Ended::TlsFailed => "tls handshake failed",
+            Ended::TlsTimeout => "tls handshake timed out",
+            Ended::Handshake => "websocket handshake failed",
+            Ended::TooLarge => "message over the size limit",
+            Ended::Protocol => "websocket protocol error",
+            Ended::Io => "connection i/o error",
+            Ended::Closed => "connection already closed",
+            Ended::Undecodable => "undecodable message",
+            Ended::TextFrame => "text frames are not part of the protocol",
+            Ended::Random => "system random source failed",
+            Ended::Other => "websocket error",
+        }
+    }
+}
+
+/// The category of a WebSocket error; the error's own text is dropped.
+pub fn classify(e: &tokio_tungstenite::tungstenite::Error) -> Ended {
+    use tokio_tungstenite::tungstenite::Error as E;
+    match e {
+        E::Capacity(_) | E::WriteBufferFull(_) => Ended::TooLarge,
+        E::Protocol(_) | E::Utf8(_) => Ended::Protocol,
+        E::Io(_) => Ended::Io,
+        E::ConnectionClosed | E::AlreadyClosed => Ended::Closed,
+        E::Tls(_) => Ended::TlsFailed,
+        _ => Ended::Other,
+    }
+}
+
 /// Plain WebSocket.
 pub async fn serve(listener: TcpListener) -> std::io::Result<()> {
     serve_with(listener, None).await
@@ -71,24 +120,24 @@ pub async fn serve_with(listener: TcpListener, tls: Option<tokio_rustls::TlsAcce
             let r = match tls {
                 Some(acc) => match tokio::time::timeout(HELLO_TIMEOUT, acc.accept(stream)).await {
                     Ok(Ok(s)) => connection(s, state, id).await,
-                    Ok(Err(e)) => Err(format!("tls: {e}")),
-                    Err(_) => Err("tls: handshake timed out".into()),
+                    Ok(Err(_)) => Err(Ended::TlsFailed),
+                    Err(_) => Err(Ended::TlsTimeout),
                 },
                 None => connection(stream, state, id).await,
             };
             if let Err(e) = r {
-                eprintln!("connection ended: {e}");
+                eprintln!("connection ended: {}", e.as_str());
             }
         });
     }
 }
 
-async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, state: Shared, id: u64) -> Result<(), String> {
+async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, state: Shared, id: u64) -> Result<(), Ended> {
     let config = WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME));
-    let mut ws = tokio_tungstenite::accept_async_with_config(stream, Some(config)).await.map_err(|e| format!("handshake: {e}"))?;
+    let mut ws = tokio_tungstenite::accept_async_with_config(stream, Some(config)).await.map_err(|_| Ended::Handshake)?;
     let mut nonce = [0u8; 32];
-    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
-    ws.send(Message::binary(wire::encode(&ServerMsg::Challenge { nonce }))).await.map_err(|e| e.to_string())?;
+    getrandom::fill(&mut nonce).map_err(|_| Ended::Random)?;
+    ws.send(Message::binary(wire::encode(&ServerMsg::Challenge { nonce }))).await.map_err(|e| classify(&e))?;
 
     let first = tokio::time::timeout(HELLO_TIMEOUT, ws.next()).await;
     let hello = match first {
@@ -116,20 +165,20 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, state: Shared,
         tokio::select! {
             incoming = ws.next() => match incoming {
                 Some(Ok(Message::Binary(b))) => {
-                    let Some(msg) = wire::decode::<ClientMsg>(&b) else { break Err("undecodable message".to_owned()) };
+                    let Some(msg) = wire::decode::<ClientMsg>(&b) else { break Err(Ended::Undecodable) };
                     let mut s = state.lock().expect("state lock");
                     let out = s.hub.handle(me, msg, Instant::now());
                     s.deliver(out);
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Close(_))) | None => break Ok(()),
-                Some(Ok(_)) => break Err("text frames are not part of the protocol".to_owned()),
-                Some(Err(e)) => break Err(e.to_string()),
+                Some(Ok(_)) => break Err(Ended::TextFrame),
+                Some(Err(e)) => break Err(classify(&e)),
             },
             outgoing = rx.recv() => match outgoing {
                 Some(m) => {
                     if let Err(e) = ws.send(Message::binary(wire::encode(&m))).await {
-                        break Err(e.to_string());
+                        break Err(classify(&e));
                     }
                 }
                 None => break Ok(()), // replaced by a newer connection
@@ -143,4 +192,26 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, state: Shared,
     let out = s.hub.disconnect(id, me);
     s.deliver(out);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::Error as E;
+    use tokio_tungstenite::tungstenite::error::{CapacityError, ProtocolError};
+
+    #[test]
+    fn logged_reasons_carry_no_sizes_or_addresses() {
+        let big = E::Capacity(CapacityError::MessageTooLong { size: 99_999, max_size: MAX_FRAME });
+        assert!(big.to_string().contains("99999"), "the library text has the size");
+        assert_eq!(classify(&big), Ended::TooLarge);
+        let io = E::Io(std::io::Error::other("10.1.2.3:4567 reset"));
+        assert_eq!(classify(&io), Ended::Io);
+        assert_eq!(classify(&E::Protocol(ProtocolError::ResetWithoutClosingHandshake)), Ended::Protocol);
+        assert_eq!(classify(&E::ConnectionClosed), Ended::Closed);
+        for e in [Ended::TlsFailed, Ended::TlsTimeout, Ended::Handshake, Ended::TooLarge, Ended::Protocol, Ended::Io, Ended::Closed, Ended::Undecodable, Ended::TextFrame, Ended::Random, Ended::Other] {
+            let s = e.as_str();
+            assert!(!s.chars().any(|c| c.is_ascii_digit() || c == ':'), "{s}");
+        }
+    }
 }
