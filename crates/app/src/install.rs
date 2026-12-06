@@ -61,6 +61,20 @@ pub fn set_channel(name: &str) -> Result<(), String> {
     saved.save(&path)
 }
 
+/// Turn the update check on start on or off and save it (SPEC §9).
+pub fn set_update_check(on: bool) -> Result<(), String> {
+    {
+        let mut g = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = g.clone().unwrap_or_default();
+        s.update_check = on;
+        *g = Some(s);
+    }
+    let Some(path) = settings_path() else { return Err("no config folder (HOME and XDG_CONFIG_HOME are unset)".into()) };
+    let mut saved = Settings::load(&path)?;
+    saved.update_check = on;
+    saved.save(&path)
+}
+
 /// The channel in use and what to tell the user about the pick.
 #[derive(Debug, Clone)]
 pub struct InUse {

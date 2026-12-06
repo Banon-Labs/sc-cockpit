@@ -33,7 +33,11 @@ pub const USAGE: &str = "usage: sc-cockpit [options]
                          to replace a different identity already on this install
   --report               save a local report bundle (log, last crash, versions; home path
                          and user name removed), print what is in it, and exit; sends nothing
-  -h, --help             this text";
+  --check-update         look for a newer release, print its version and changelog and what
+                         INSTALL in the dashboard would do, and exit; installs nothing. The
+                         release host (GitHub) sees your IP address and app version. In a
+                         build without a release key it says so and contacts nothing
+  -h, --help            this text";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
@@ -78,6 +82,7 @@ pub struct Args {
     pub list_monitors: bool,
     pub list_buttons: bool,
     pub report: bool,
+    pub check_update: bool,
     pub help: bool,
 }
 
@@ -97,6 +102,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         list_monitors: false,
         list_buttons: false,
         report: false,
+        check_update: false,
         help: false,
     };
     let mut anchored: Option<Anchor> = None;
@@ -145,6 +151,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--code" => code = Some(val("--code")?),
             "--force" => force = true,
             "--report" => a.report = true,
+            "--check-update" => a.check_update = true,
             "-h" | "--help" => a.help = true,
             other => return Err(format!("unknown option {other}")),
         }
@@ -190,6 +197,8 @@ mod tests {
         assert_eq!(p(&["--fill-binds", "undo"]).unwrap().fill, Some(FillCmd::Undo));
         assert!(p(&["--fill-binds"]).is_err());
         assert!(p(&["--report"]).unwrap().report);
+        assert!(p(&["--check-update"]).unwrap().check_update);
+        assert!(!p(&[]).unwrap().check_update);
         assert_eq!(p(&["--game-dir", "/g/StarCitizen"]).unwrap().game_dir, Some(PathBuf::from("/g/StarCitizen")));
         assert!(p(&["--game-dir"]).is_err());
         assert_eq!(p(&["--channel", "PTU"]).unwrap().channel.as_deref(), Some("PTU"));
