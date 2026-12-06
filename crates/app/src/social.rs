@@ -205,14 +205,15 @@ impl Social {
             }
         };
         let fpath = social_cfg::friends_path(&data);
-        let friends = social_cfg::load_friends(&fpath).unwrap_or_else(|e| {
-            *self.note.borrow_mut() = format!("friends: {e}");
-            Vec::new()
-        });
+        // A friends file that does not read is left alone: never overwritten with an empty list.
+        let (data, friends_path, note) = match social_cfg::load_friends(&fpath) {
+            Ok(d) => (d, Some(fpath), String::new()),
+            Err(e) => (social_cfg::SocialData::default(), None, format!("friends: {e}; not saving friend changes")),
+        };
         let st = self.settings.borrow().clone();
-        let (tx, rx) = social_net::start(social_net::Config { relay, name: st.name.clone(), visible: !st.appear_offline, identity, friends, friends_path: Some(fpath), receive: st.receive });
+        let (tx, rx) = social_net::start(social_net::Config { relay, name: st.name.clone(), visible: !st.appear_offline, identity, data, friends_path, receive: st.receive });
         *self.cmd.borrow_mut() = Some(tx);
-        self.note.borrow_mut().clear();
+        *self.note.borrow_mut() = note;
         let w = self.weak();
         glib::spawn_future_local(async move {
             while let Ok(v) = rx.recv().await {
@@ -298,6 +299,12 @@ impl Social {
                 s.send(cmd.clone());
             }
         });
+        b
+    }
+
+    fn block_button(&self, who: sc_cockpit_social::Key) -> gtk::Button {
+        let b = self.act("BLOCK", Cmd::Block(who));
+        b.set_tooltip_text(Some("hide this person on this install and drop the friendship; nothing is reported"));
         b
     }
 
@@ -420,6 +427,9 @@ impl Social {
                     if p.i_lead && !m.me {
                         row.append(&self.act("REMOVE", Cmd::Remove(p.id, m.identity)));
                     }
+                    if !m.me {
+                        row.append(&self.block_button(m.identity));
+                    }
                     b.append(&row);
                 }
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -444,6 +454,7 @@ impl Social {
             row.append(&l);
             row.append(&self.act("ADMIT", Cmd::Admit(*party, from.identity)));
             row.append(&self.act("DECLINE", Cmd::DeclineJoin(*party, from.identity)));
+            row.append(&self.block_button(from.identity));
             b.append(&row);
         }
 
@@ -469,6 +480,7 @@ impl Social {
             row.append(&l);
             row.append(&self.act("ACCEPT", Cmd::AcceptFriend(public.identity)));
             row.append(&self.act("DECLINE", Cmd::DeclineFriend(public.identity)));
+            row.append(&self.block_button(public.identity));
             b.append(&row);
         }
         if v.friends.is_empty() {
@@ -485,7 +497,19 @@ impl Social {
                 row.append(&self.act("INVITE", Cmd::Invite(f.public.identity, p)));
             }
             row.append(&self.act("UNFRIEND", Cmd::Unfriend(f.public.identity)));
+            row.append(&self.block_button(f.public.identity));
             b.append(&row);
+        }
+        if !v.blocked.is_empty() {
+            b.append(&label("BLOCKED (on this install only; hidden, no friendship)", "section"));
+            for k in &v.blocked {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let l = label(&format!("#{}", sc_cockpit_social::codes::tag(k)), "btn-label");
+                l.set_hexpand(true);
+                row.append(&l);
+                row.append(&self.act("UNBLOCK", Cmd::Unblock(*k)));
+                b.append(&row);
+            }
         }
         if !v.notices.is_empty() {
             b.append(&label("RECENT", "section"));

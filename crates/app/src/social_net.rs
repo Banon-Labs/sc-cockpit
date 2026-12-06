@@ -25,6 +25,9 @@ pub enum Cmd {
     AcceptFriend(Key),
     DeclineFriend(Key),
     Unfriend(Key),
+    /// Block locally: hide them and drop the friendship (SPEC §8).
+    Block(Key),
+    Unblock(Key),
     CreateParty { open: bool },
     Join(String),
     Admit(PartyId, Key),
@@ -77,6 +80,7 @@ pub struct InviteView {
 
 #[derive(Debug, Clone)]
 pub struct View {
+    pub blocked: Vec<Key>,
     pub invites: Vec<InviteView>,
     pub link: Link,
     pub my_code: String,
@@ -93,7 +97,7 @@ pub struct Config {
     pub name: String,
     pub visible: bool,
     pub identity: Identity,
-    pub friends: Vec<Friend>,
+    pub data: crate::social_cfg::SocialData,
     pub friends_path: Option<PathBuf>,
     pub receive: BeaconReceive,
 }
@@ -128,6 +132,8 @@ fn view(s: &Session, ui: &Ui) -> View {
             members: p
                 .members
                 .iter()
+                // Blocked members are hidden (SPEC §8).
+                .filter(|m| !s.blocked.contains(&m.identity))
                 .map(|m| MemberView {
                     identity: m.identity,
                     label: if m.identity == me { "you".into() } else { label(&s.friends, p.statuses.get(&m.identity), &m.identity) },
@@ -140,6 +146,7 @@ fn view(s: &Session, ui: &Ui) -> View {
         .collect();
     let now = std::time::Instant::now();
     View {
+        blocked: s.blocked.iter().copied().collect(),
         invites: s
             .invites
             .iter()
@@ -198,8 +205,9 @@ pub fn start(cfg: Config) -> (async_channel::Sender<Cmd>, async_channel::Receive
 }
 
 async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_channel::Sender<View>) {
-    let Config { relay, name, visible, identity, friends, friends_path, receive } = cfg;
-    let mut s = Session::new(identity, &name, friends);
+    let Config { relay, name, visible, identity, data, friends_path, receive } = cfg;
+    let mut s = Session::new(identity, &name, data.friends);
+    s.blocked = data.blocked.into_iter().collect();
     let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive };
     let mut delay = Duration::from_secs(2);
     loop {
@@ -247,8 +255,8 @@ pub fn check(url: &str) -> Result<(), String> {
 
 fn save(s: &Session, path: Option<&PathBuf>) {
     if let Some(p) = path {
-        let list: Vec<Friend> = s.friends.values().cloned().collect();
-        if let Err(e) = crate::social_cfg::save_friends(p, &list) {
+        let data = crate::social_cfg::SocialData { friends: s.friends.values().cloned().collect(), blocked: s.blocked.iter().copied().collect() };
+        if let Err(e) = crate::social_cfg::save_friends(p, &data) {
             eprintln!("social: {e}");
         }
     }
@@ -300,6 +308,7 @@ async fn session(
                         Event::FriendRemoved(_) => friends_changed = true,
                         Event::FriendDeclined(_) => notice(ui, "friend request declined".into()),
                         Event::LookupFailed => notice(ui, "no one online with that friend code".into()),
+                        Event::LookupBlocked => notice(ui, "you blocked that person; unblock them on the SOCIAL page first".into()),
                         Event::JoinRequest { party, from } => {
                             notice(ui, format!("#{} asks to join your party", codes::tag(&from.identity)));
                             ui.join_requests.push((party, from));
@@ -345,6 +354,16 @@ async fn session(
                         save(s, friends_path);
                     }
                     Cmd::DeclineFriend(k) => out.extend(s.decline_friend(&k)),
+                    Cmd::Block(k) => {
+                        let (m, _) = s.block(&k);
+                        out.extend(m);
+                        ui.join_requests.retain(|(_, f)| f.identity != k);
+                        save(s, friends_path);
+                    }
+                    Cmd::Unblock(k) => {
+                        s.unblock(&k);
+                        save(s, friends_path);
+                    }
                     Cmd::Unfriend(k) => {
                         let (m, _) = s.unfriend(&k);
                         out.extend(m);

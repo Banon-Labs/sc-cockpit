@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sc_cockpit_social::client::Friend;
+use sc_cockpit_social::Key;
 use sc_cockpit_social::payload::BeaconKind;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,8 +95,19 @@ impl SocialSettings {
     }
 }
 
+/// What `friends.toml` holds: the friends list and the local block list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SocialData {
+    pub friends: Vec<Friend>,
+    /// Identity keys blocked on this install (SPEC §8); never sent anywhere.
+    pub blocked: Vec<Key>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct FriendsFile {
+    /// Identity keys, hex.
+    #[serde(default)]
+    blocked: Vec<String>,
     #[serde(default, rename = "friend")]
     friends: Vec<StoredFriend>,
 }
@@ -127,21 +139,28 @@ pub fn friends_path(data_home: &Path) -> PathBuf {
     data_home.join("sc-cockpit").join("friends.toml")
 }
 
-pub fn load_friends(path: &Path) -> Result<Vec<Friend>, String> {
+pub fn load_friends(path: &Path) -> Result<SocialData, String> {
     let f: FriendsFile = match std::fs::read_to_string(path) {
         Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => FriendsFile::default(),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    Ok(f.friends
-        .into_iter()
-        .filter_map(|s| Some(Friend { name: s.name, public: sc_cockpit_social::identity::Public { identity: unhex(&s.identity)?, sealing: unhex(&s.sealing)? } }))
-        .collect())
+    Ok(SocialData {
+        friends: f
+            .friends
+            .into_iter()
+            .filter_map(|s| Some(Friend { name: s.name, public: sc_cockpit_social::identity::Public { identity: unhex(&s.identity)?, sealing: unhex(&s.sealing)? } }))
+            .collect(),
+        blocked: f.blocked.iter().filter_map(|h| unhex(h)).collect(),
+    })
 }
 
-pub fn save_friends(path: &Path, friends: &[Friend]) -> Result<(), String> {
+pub fn save_friends(path: &Path, data: &SocialData) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let file = FriendsFile { friends: friends.iter().map(|f| StoredFriend { name: f.name.clone(), identity: hex(&f.public.identity), sealing: hex(&f.public.sealing) }).collect() };
+    let file = FriendsFile {
+        blocked: data.blocked.iter().map(hex).collect(),
+        friends: data.friends.iter().map(|f| StoredFriend { name: f.name.clone(), identity: hex(&f.public.identity), sealing: hex(&f.public.sealing) }).collect(),
+    };
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
@@ -175,7 +194,8 @@ mod tests {
         s2.receive.toggle(BeaconKind::Fuel);
         assert!(!s2.receive.wants(BeaconKind::Fuel));
         let fp = friends_path(&dir);
-        let f = vec![Friend { name: "Ben".into(), public: Identity::generate().public() }];
+        assert_eq!(load_friends(&fp).unwrap(), SocialData::default());
+        let f = SocialData { friends: vec![Friend { name: "Ben".into(), public: Identity::generate().public() }], blocked: vec![Identity::generate().public().identity] };
         save_friends(&fp, &f).unwrap();
         assert_eq!(load_friends(&fp).unwrap(), f);
         use std::os::unix::fs::PermissionsExt;

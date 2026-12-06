@@ -175,3 +175,44 @@ fn friends_party_and_key_roll() {
     n.send(a, m);
     assert!(n.take(b).iter().any(|e| matches!(e, Event::Preset { index: 3, .. })));
 }
+
+#[test]
+fn local_block_hides_and_drops_the_friendship() {
+    let mut n = Net::new();
+    let (a, b) = (n.add("Ann"), n.add("Ben"));
+    n.befriend(a, b);
+    let party = n.party(a, true);
+    let code = n.s[&a].parties[&party].code.clone().unwrap();
+    n.send(b, ClientMsg::JoinByCode { code: code.clone() });
+    n.send(a, ClientMsg::Admit { party, member: b });
+    n.take(a);
+
+    // Ann blocks Ben: the friendship is gone on both sides.
+    let (msgs, evs) = n.s.get_mut(&a).unwrap().block(&b);
+    assert!(evs.contains(&Event::FriendRemoved(b)));
+    n.sends(a, msgs);
+    assert!(!n.s[&a].friends.contains_key(&b) && !n.s[&b].friends.contains_key(&a));
+    assert!(n.s[&a].blocked.contains(&b));
+
+    // Nothing from Ben shows: party messages, a new friend request.
+    let m = n.s[&b].to_party(&party, &PartyMsg::Preset(1)).unwrap();
+    n.send(b, m);
+    let m = n.s.get_mut(&b).unwrap().add_friend(&codes::friend_code(&a));
+    n.send(b, m);
+    assert!(n.take(a).is_empty(), "blocked: nothing reaches the screen");
+
+    // Ben leaves and asks to rejoin: declined unseen.
+    n.send(b, ClientMsg::Leave { party });
+    n.take(a);
+    n.send(b, ClientMsg::JoinByCode { code });
+    assert!(n.take(a).iter().all(|e| !matches!(e, Event::JoinRequest { .. })));
+    assert!(n.take(b).contains(&Event::Declined(party)));
+
+    // Ann adding Ben's code again sends nothing until she unblocks.
+    let m = n.s.get_mut(&a).unwrap().add_friend(&codes::friend_code(&b));
+    n.send(a, m);
+    assert!(n.take(a).contains(&Event::LookupBlocked));
+    assert!(n.take(b).is_empty());
+    n.s.get_mut(&a).unwrap().unblock(&b);
+    n.befriend(a, b);
+}

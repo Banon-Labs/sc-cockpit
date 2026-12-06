@@ -58,6 +58,8 @@ pub enum Event {
     FriendRemoved(Key),
     FriendDeclined(Key),
     LookupFailed,
+    /// The code belongs to someone this install blocked; nothing was sent.
+    LookupBlocked,
     Presence { identity: Key, online: bool },
     FriendStatus { from: Key, status: Direct },
     Invite { from: Key, party: PartyId, code: Option<String>, expires_s: u32 },
@@ -100,6 +102,9 @@ pub struct Session {
     /// As leader: friends invited to a party, admitted without asking again
     /// until the invite expires (the invite was the leader's approval).
     offered: BTreeMap<(PartyId, Key), Instant>,
+    /// Blocked locally (SPEC §8): nothing from them is shown, no friendship,
+    /// and as leader their join requests are declined unseen.
+    pub blocked: BTreeSet<Key>,
     pub friends: BTreeMap<Key, Friend>,
     /// Friend requests received and not yet answered.
     pub requests: BTreeMap<Key, (Public, String)>,
@@ -120,6 +125,7 @@ impl Session {
             now: Instant::now(),
             invites: Vec::new(),
             offered: BTreeMap::new(),
+            blocked: BTreeSet::new(),
             friends: friends.into_iter().map(|f| (f.public.identity, f)).collect(),
             requests: BTreeMap::new(),
             lookups: 0,
@@ -175,6 +181,28 @@ impl Session {
         let mut msgs: Vec<ClientMsg> = self.direct(&f.public, &Direct::Unfriend).into_iter().collect();
         msgs.push(self.watch());
         (msgs, vec![Event::FriendRemoved(*who)])
+    }
+
+    /// Block someone locally: hidden from now on, and the friendship (if
+    /// any) is dropped on both sides.
+    pub fn block(&mut self, who: &Key) -> Out {
+        if *who == self.me.public().identity {
+            return (vec![], vec![]);
+        }
+        let (msgs, evs) = self.unfriend(who);
+        self.blocked.insert(*who);
+        self.requests.remove(who);
+        self.asked.remove(who);
+        self.invites.retain(|i| i.from != *who);
+        self.offered.retain(|(_, k), _| k != who);
+        for p in self.parties.values_mut() {
+            p.statuses.remove(who);
+        }
+        (msgs, evs)
+    }
+
+    pub fn unblock(&mut self, who: &Key) {
+        self.blocked.remove(who);
     }
 
     /// Send a direct payload (status, invite, beacon) to one friend.
@@ -262,7 +290,9 @@ impl Session {
             ServerMsg::Found { public } => {
                 if self.lookups > 0 {
                     self.lookups -= 1;
-                    if public.identity != me && !self.friends.contains_key(&public.identity) {
+                    if self.blocked.contains(&public.identity) {
+                        evs.push(Event::LookupBlocked);
+                    } else if public.identity != me && !self.friends.contains_key(&public.identity) {
                         self.asked.insert(public.identity);
                         msgs.extend(self.direct(&public, &Direct::FriendRequest { name: self.name.clone() }));
                     }
@@ -276,6 +306,11 @@ impl Session {
                 let Some(key) = seal::pair_key(&self.me, &from) else { return (msgs, evs) };
                 let Some(plain) = seal::open(&key, &seal::direct_aad(&from.identity, &me), &blob) else { return (msgs, evs) };
                 let Ok(d) = postcard::from_bytes::<Direct>(&plain) else { return (msgs, evs) };
+                // Blocked: nothing shown. A party key from a blocked leader is
+                // still taken, or the rest of the party could not be read.
+                if self.blocked.contains(&from.identity) && !matches!(d, Direct::PartyKey { .. }) {
+                    return (msgs, evs);
+                }
                 let friend = self.friends.contains_key(&from.identity);
                 let in_party = self.parties.values().any(|p| p.members.iter().any(|m| m.identity == from.identity));
                 match d {
@@ -314,7 +349,8 @@ impl Session {
                 }
             }
             ServerMsg::Undelivered { to } => evs.push(Event::Undelivered(to)),
-            ServerMsg::Presence { identity, online } => evs.push(Event::Presence { identity, online }),
+            ServerMsg::Presence { identity, online } if !self.blocked.contains(&identity) => evs.push(Event::Presence { identity, online }),
+            ServerMsg::Presence { .. } => {}
             ServerMsg::PartyCreated { party, code } => {
                 let mut p = PartyState { leader: Some(me), members: vec![self.me.public()], code, ..PartyState::default() };
                 p.add_key(1, SecretKey::random());
@@ -324,7 +360,9 @@ impl Session {
             ServerMsg::JoinPending => evs.push(Event::JoinPending),
             ServerMsg::NoSuchParty => evs.push(Event::NoSuchParty),
             ServerMsg::JoinRequest { party, from } => {
-                if self.is_leader(&party) && self.offered.get(&(party, from.identity)).is_some_and(|until| *until > self.now) {
+                if self.blocked.contains(&from.identity) {
+                    msgs.push(ClientMsg::Decline { party, member: from.identity });
+                } else if self.is_leader(&party) && self.offered.get(&(party, from.identity)).is_some_and(|until| *until > self.now) {
                     // Invited by us: the invite was the approval.
                     self.offered.remove(&(party, from.identity));
                     msgs.push(ClientMsg::Admit { party, member: from.identity });
@@ -366,6 +404,9 @@ impl Session {
                 evs.push(Event::PartyGone(party));
             }
             ServerMsg::FromParty { party, from, epoch, blob } => {
+                if self.blocked.contains(&from) {
+                    return (msgs, evs);
+                }
                 let Some(p) = self.parties.get_mut(&party) else { return (msgs, evs) };
                 let Some(key) = p.keys.get(&epoch) else { return (msgs, evs) };
                 let Some(plain) = seal::open(key, &seal::party_aad(&party, epoch, &from), &blob) else { return (msgs, evs) };
