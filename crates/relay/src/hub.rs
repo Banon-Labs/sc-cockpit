@@ -255,13 +255,17 @@ impl Hub {
                 out.push((from, ServerMsg::PartyCreated { party: id, code }));
                 self.members_msg(id, &mut out);
             }
-            ClientMsg::JoinByCode { code } => {
+            ClientMsg::JoinByCode { .. } | ClientMsg::JoinById { .. } => {
                 if !conn.joins.take(now) {
                     out.push((from, ServerMsg::Limited));
                     return out;
                 }
                 let full = conn.parties.len() >= MAX_PARTIES;
-                let target = codes::normalize(&code, PARTY_CODE_LEN).and_then(|c| self.party_codes.get(&c).copied());
+                let target = match msg {
+                    ClientMsg::JoinByCode { code } => codes::normalize(&code, PARTY_CODE_LEN).and_then(|c| self.party_codes.get(&c).copied()),
+                    ClientMsg::JoinById { party } => Some(party),
+                    _ => None,
+                };
                 let Some((id, p)) = target.and_then(|id| self.parties.get_mut(&id).map(|p| (id, p))).filter(|(_, p)| !p.blocked.contains(&from)) else {
                     out.push((from, ServerMsg::NoSuchParty));
                     return out;
@@ -457,6 +461,13 @@ mod tests {
         t.send(&lead, ClientMsg::SetOpen { party, open: false });
         let (d, _) = t.join(true);
         assert_eq!(to(&t.send(&d, ClientMsg::JoinByCode { code: code.clone() }), &d), vec![&ServerMsg::NoSuchParty]);
+        // By id (from a friend's invite) a private party can still be asked; the leader decides.
+        let out = t.send(&d, ClientMsg::JoinById { party });
+        assert_eq!(to(&out, &d), vec![&ServerMsg::JoinPending]);
+        assert_eq!(to(&out, &lead), vec![&ServerMsg::JoinRequest { party, from: d }]);
+        assert_eq!(to(&t.send(&c, ClientMsg::JoinById { party }), &c), vec![&ServerMsg::NoSuchParty], "blocked by id too");
+        assert_eq!(to(&t.send(&d, ClientMsg::JoinById { party: [9; 16] }), &d), vec![&ServerMsg::NoSuchParty]);
+        t.send(&lead, ClientMsg::Decline { party, member: d.identity });
         // Leader leaves: b leads. b disconnects: the party ends.
         let out = t.send(&lead, ClientMsg::Leave { party });
         assert!(matches!(to(&out, &b)[0], ServerMsg::Members { leader, .. } if *leader == b.identity));

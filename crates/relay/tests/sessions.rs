@@ -55,11 +55,85 @@ impl Net {
     fn take(&mut self, k: Key) -> Vec<Event> {
         std::mem::take(self.events.entry(k).or_default())
     }
+
+    fn new() -> Net {
+        Net { hub: Hub::default(), now: Instant::now(), s: HashMap::new(), events: HashMap::new() }
+    }
+
+    /// `a` adds `b` by code and `b` accepts.
+    fn befriend(&mut self, a: Key, b: Key) {
+        let m = self.s.get_mut(&a).unwrap().add_friend(&codes::friend_code(&b));
+        self.send(a, m);
+        let (msgs, _) = self.s.get_mut(&b).unwrap().accept_friend(&a);
+        for m in msgs {
+            self.send(b, m);
+        }
+        assert!(self.s[&a].friends.contains_key(&b) && self.s[&b].friends.contains_key(&a));
+    }
+
+    fn party(&mut self, leader: Key, open: bool) -> PartyId {
+        let before: Vec<PartyId> = self.s[&leader].parties.keys().copied().collect();
+        self.send(leader, ClientMsg::CreateParty { open });
+        *self.s[&leader].parties.keys().find(|p| !before.contains(p)).unwrap()
+    }
+
+    fn sends(&mut self, from: Key, msgs: Vec<ClientMsg>) {
+        for m in msgs {
+            self.send(from, m);
+        }
+    }
+}
+
+#[test]
+fn invites_admit_and_expire() {
+    let mut n = Net::new();
+    let (a, b, c) = (n.add("Ann"), n.add("Ben"), n.add("Cal"));
+    n.befriend(a, b);
+    n.befriend(b, c);
+
+    // Ann leads a private party and invites Ben: accepting joins at once,
+    // because the leader's invite was the approval.
+    let party = n.party(a, false);
+    let m = n.s.get_mut(&a).unwrap().invite(&b, &party);
+    n.sends(a, m);
+    assert!(n.take(b).iter().any(|e| matches!(e, Event::Invite { party: p, code: None, expires_s: 600, .. } if *p == party)));
+    assert_eq!(n.s[&b].invites.len(), 1);
+    let m = n.s.get_mut(&b).unwrap().accept_invite(&a, &party).unwrap();
+    n.send(b, m);
+    assert!(n.s[&b].parties.get(&party).is_some_and(|p| p.epoch() == Some(1)), "Ben is in, with the key");
+    assert!(!n.take(a).iter().any(|e| matches!(e, Event::JoinRequest { .. })), "no second approval asked");
+
+    // A private party: only the leader invites.
+    assert!(n.s.get_mut(&b).unwrap().invite(&c, &party).is_empty());
+
+    // An open party: a member's invite brings a join request to the leader.
+    let open = n.party(a, true);
+    let m = n.s.get_mut(&a).unwrap().invite(&b, &open);
+    n.sends(a, m);
+    let m = n.s.get_mut(&b).unwrap().accept_invite(&a, &open).unwrap();
+    n.send(b, m);
+    let m = n.s.get_mut(&b).unwrap().invite(&c, &open);
+    assert_eq!(m.len(), 1);
+    n.sends(b, m);
+    n.take(a);
+    let m = n.s.get_mut(&c).unwrap().accept_invite(&b, &open).unwrap();
+    n.send(c, m);
+    assert!(n.take(a).iter().any(|e| matches!(e, Event::JoinRequest { from, .. } if from.identity == c)));
+    assert!(!n.s[&c].parties.contains_key(&open));
+
+    // Unanswered invites expire after 10 minutes.
+    let third = n.party(a, false);
+    let m = n.s.get_mut(&a).unwrap().invite(&b, &third);
+    n.sends(a, m);
+    let s = n.s.get_mut(&b).unwrap();
+    assert!(!s.tick(Instant::now() + Duration::from_secs(590)));
+    assert!(s.tick(Instant::now() + Duration::from_secs(601)), "expiry is reported");
+    assert!(s.invites.is_empty() && s.accept_invite(&a, &third).is_none());
 }
 
 #[test]
 fn friends_party_and_key_roll() {
-    let mut n = Net { hub: Hub::default(), now: Instant::now(), s: HashMap::new(), events: HashMap::new() };
+    let mut n = Net::new();
     let (a, b, c) = (n.add("Ann"), n.add("Ben"), n.add("Cal"));
 
     // Friends: Ann adds Ben by code, Ben accepts.

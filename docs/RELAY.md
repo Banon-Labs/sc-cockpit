@@ -72,6 +72,17 @@ first.
   sealing }` to the leader and replies `JoinPending`; a wrong code replies
   `NoSuchParty`. At most 5 attempts per minute per connection; blocked keys
   get `NoSuchParty` too.
+- `JoinById { party }`: the same request for a party known by its id, which
+  a friend handed over sealed (invite, status, beacon). It works for private
+  parties too; the leader still decides. Same rate limit as `JoinByCode`; an
+  unknown id or a blocked key gets `NoSuchParty`. Party ids are 16 random
+  bytes, so they cannot be guessed.
+- Invites (`Direct::Invite`, sealed): in a private party only the leader
+  invites. The receiver keeps an invite at most 10 minutes (it counts from
+  receipt); accepting sends `JoinById`. A leader's own invite is its
+  approval: its app admits that friend's join request without asking again
+  until the invite expires. An invite from another member brings the leader
+  an ordinary join request.
 - `Admit { party, member }` (leader only): the relay adds the member and tells
   everyone `Members { party, leader, members }`. The leader then sends the
   party key to the new member in a `Direct` (sealed with their pair key).

@@ -18,6 +18,9 @@ pub enum ClientMsg {
     Watch { identities: Vec<Key> },
     CreateParty { open: bool },
     JoinByCode { code: String },
+    /// Ask to join a party known by its id (from a friend's invite, status
+    /// or beacon). Works for private parties too; the leader still decides.
+    JoinById { party: PartyId },
     Admit { party: PartyId, member: Key },
     Decline { party: PartyId, member: Key },
     Remove { party: PartyId, member: Key, block: bool },

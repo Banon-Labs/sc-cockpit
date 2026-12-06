@@ -36,6 +36,8 @@ pub enum Cmd {
     Preset(PartyId, u16),
     Beacon(BeaconKind),
     Invite(Key, PartyId),
+    AcceptInvite(Key, PartyId),
+    DeclineInvite(Key, PartyId),
     /// Which beacon categories to receive (changed without reconnecting).
     Receive(BeaconReceive),
 }
@@ -64,8 +66,18 @@ pub struct PartyView {
     pub members: Vec<MemberView>,
 }
 
+/// A party invite from a friend, with the seconds left to answer it.
+#[derive(Debug, Clone)]
+pub struct InviteView {
+    pub from: Key,
+    pub label: String,
+    pub party: PartyId,
+    pub secs_left: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct View {
+    pub invites: Vec<InviteView>,
     pub link: Link,
     pub my_code: String,
     pub friends: Vec<(Friend, bool)>,
@@ -126,7 +138,14 @@ fn view(s: &Session, ui: &Ui) -> View {
                 .collect(),
         })
         .collect();
+    let now = std::time::Instant::now();
     View {
+        invites: s
+            .invites
+            .iter()
+            .filter(|i| i.until > now)
+            .map(|i| InviteView { from: i.from, label: label(&s.friends, None, &i.from), party: i.party, secs_left: i.until.saturating_duration_since(now).as_secs() })
+            .collect(),
         link: ui.link.clone(),
         my_code: codes::friend_code(&me),
         friends: s.friends.values().map(|f| (f.clone(), ui.online.get(&f.public.identity).copied().unwrap_or(false))).collect(),
@@ -249,9 +268,13 @@ async fn session(
     let Some(Ok(Message::Binary(b))) = first else { return Err("no challenge".into()) };
     let Some(ServerMsg::Challenge { nonce }) = wire::decode(&b) else { return Err("unexpected first message".into()) };
     ws.send(Message::binary(wire::encode(&s.hello(&nonce, visible)))).await.map_err(|e| e.to_string())?;
+    // Expiry (invites) is checked on this beat; the view is refreshed with it.
+    let mut beat = tokio::time::interval(Duration::from_secs(5));
     loop {
         let mut out: Vec<ClientMsg> = Vec::new();
+        s.tick(std::time::Instant::now());
         tokio::select! {
+            _ = beat.tick() => {}
             incoming = ws.next() => {
                 let m = match incoming {
                     Some(Ok(Message::Binary(b))) => wire::decode::<ServerMsg>(&b).ok_or("undecodable message from relay")?,
@@ -290,7 +313,7 @@ async fn session(
                                 notice(ui, n);
                             }
                         }
-                        Event::Invite { from, code, .. } => notice(ui, format!("{} invites you to a party{}", label(&s.friends, None, &from), code.map(|c| format!(" (code {c})")).unwrap_or_default())),
+                        Event::Invite { from, .. } => notice(ui, format!("{} invites you to a party (answer on the SOCIAL page within 10 minutes)", label(&s.friends, None, &from))),
                         Event::Preset { party, from, index } => {
                             let st = s.parties.get(&party).and_then(|p| p.statuses.get(&from));
                             if let Some(n) = preset_notice(&s.friends, st, &from, index) {
@@ -361,9 +384,17 @@ async fn session(
                     }
                     Cmd::Receive(r) => ui.receive = r,
                     Cmd::Invite(friend, party) => {
-                        let code = s.parties.get(&party).and_then(|p| p.code.clone());
-                        out.extend(s.to_friend(&friend, &Direct::Invite { party, code, expires_s: 600 }));
+                        let m = s.invite(&friend, &party);
+                        if m.is_empty() {
+                            notice(ui, "only the leader can invite to a private party".into());
+                        }
+                        out.extend(m);
                     }
+                    Cmd::AcceptInvite(from, party) => match s.accept_invite(&from, &party) {
+                        Some(m) => out.push(m),
+                        None => notice(ui, "that invite has expired".into()),
+                    },
+                    Cmd::DeclineInvite(from, party) => s.decline_invite(&from, &party),
                 }
             }
         }

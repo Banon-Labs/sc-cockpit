@@ -10,6 +10,7 @@
 //! - Blobs that do not open are dropped.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -76,9 +77,29 @@ pub enum Event {
     Denied,
 }
 
+/// Longest an invite is honoured, whatever the sender asked for (SPEC §8:
+/// invites expire if unanswered).
+pub const INVITE_SECS: u32 = 600;
+
+/// A party invite received from a friend, waiting for an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InviteIn {
+    pub from: Key,
+    pub party: PartyId,
+    pub code: Option<String>,
+    pub until: Instant,
+}
+
 pub struct Session {
     me: Identity,
     name: String,
+    /// The clock, set by [`Session::tick`]; expiry is measured against it.
+    now: Instant,
+    /// Invites received, oldest first.
+    pub invites: Vec<InviteIn>,
+    /// As leader: friends invited to a party, admitted without asking again
+    /// until the invite expires (the invite was the leader's approval).
+    offered: BTreeMap<(PartyId, Key), Instant>,
     pub friends: BTreeMap<Key, Friend>,
     /// Friend requests received and not yet answered.
     pub requests: BTreeMap<Key, (Public, String)>,
@@ -96,6 +117,9 @@ impl Session {
         Session {
             me,
             name: clean_name(name),
+            now: Instant::now(),
+            invites: Vec::new(),
+            offered: BTreeMap::new(),
             friends: friends.into_iter().map(|f| (f.public.identity, f)).collect(),
             requests: BTreeMap::new(),
             lookups: 0,
@@ -156,6 +180,45 @@ impl Session {
     /// Send a direct payload (status, invite, beacon) to one friend.
     pub fn to_friend(&self, who: &Key, d: &Direct) -> Option<ClientMsg> {
         self.direct(&self.friends.get(who)?.public, d)
+    }
+
+    /// Advance the clock and drop what expired. Returns true when something
+    /// shown to the user went away.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        self.now = now;
+        let before = self.invites.len();
+        self.invites.retain(|i| i.until > now);
+        self.offered.retain(|_, until| *until > now);
+        self.invites.len() != before
+    }
+
+    /// Invite a friend to a party. In a private party only the leader may
+    /// invite (SPEC §8). The leader's invite is its approval: the friend is
+    /// admitted on arrival until the invite expires.
+    pub fn invite(&mut self, friend: &Key, party: &PartyId) -> Vec<ClientMsg> {
+        let Some(p) = self.parties.get(party) else { return vec![] };
+        let lead = self.is_leader(party);
+        if p.code.is_none() && !lead {
+            return vec![];
+        }
+        let code = p.code.clone();
+        let Some(m) = self.to_friend(friend, &Direct::Invite { party: *party, code, expires_s: INVITE_SECS }) else { return vec![] };
+        if lead {
+            self.offered.insert((*party, *friend), self.now + Duration::from_secs(INVITE_SECS.into()));
+        }
+        vec![m]
+    }
+
+    /// Accept a received invite: ask the relay to join that party. Nothing if
+    /// it expired or was never received.
+    pub fn accept_invite(&mut self, from: &Key, party: &PartyId) -> Option<ClientMsg> {
+        let pos = self.invites.iter().position(|i| i.from == *from && i.party == *party && i.until > self.now)?;
+        self.invites.remove(pos);
+        Some(ClientMsg::JoinById { party: *party })
+    }
+
+    pub fn decline_invite(&mut self, from: &Key, party: &PartyId) {
+        self.invites.retain(|i| !(i.from == *from && i.party == *party));
     }
 
     pub fn create_party(&self, open: bool) -> ClientMsg {
@@ -240,7 +303,12 @@ impl Session {
                         }
                     }
                     Direct::Beacon { kind } if friend || in_party => evs.push(Event::Beacon { from: from.identity, party: None, kind }),
-                    Direct::Invite { party, code, expires_s } if friend => evs.push(Event::Invite { from: from.identity, party, code, expires_s }),
+                    Direct::Invite { party, code, expires_s } if friend && !self.parties.contains_key(&party) => {
+                        let secs = expires_s.min(INVITE_SECS);
+                        self.invites.retain(|i| !(i.from == from.identity && i.party == party));
+                        self.invites.push(InviteIn { from: from.identity, party, code: code.clone(), until: self.now + Duration::from_secs(secs.into()) });
+                        evs.push(Event::Invite { from: from.identity, party, code, expires_s: secs });
+                    }
                     d @ (Direct::Status { .. } | Direct::AskToJoin { .. }) if friend => evs.push(Event::FriendStatus { from: from.identity, status: d }),
                     _ => {}
                 }
@@ -255,7 +323,15 @@ impl Session {
             }
             ServerMsg::JoinPending => evs.push(Event::JoinPending),
             ServerMsg::NoSuchParty => evs.push(Event::NoSuchParty),
-            ServerMsg::JoinRequest { party, from } => evs.push(Event::JoinRequest { party, from }),
+            ServerMsg::JoinRequest { party, from } => {
+                if self.is_leader(&party) && self.offered.get(&(party, from.identity)).is_some_and(|until| *until > self.now) {
+                    // Invited by us: the invite was the approval.
+                    self.offered.remove(&(party, from.identity));
+                    msgs.push(ClientMsg::Admit { party, member: from.identity });
+                } else {
+                    evs.push(Event::JoinRequest { party, from });
+                }
+            }
             ServerMsg::Declined { party } => evs.push(Event::Declined(party)),
             ServerMsg::Members { party, leader, members, code } => {
                 let was_leader = self.is_leader(&party);

@@ -321,12 +321,27 @@ impl Social {
         self.render_page();
     }
 
+    /// Invites from friends: ACCEPT asks to join, DECLINE drops it; either
+    /// way it is gone after 10 minutes.
+    fn invite_rows(&self, b: &gtk::Box, v: &View) {
+        for i in &v.invites {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let l = label(&format!("{} invites you to a party ({}:{:02} left)", i.label, i.secs_left / 60, i.secs_left % 60), "btn-label");
+            l.set_hexpand(true);
+            row.append(&l);
+            row.append(&self.act("ACCEPT", Cmd::AcceptInvite(i.from, i.party)));
+            row.append(&self.act("DECLINE", Cmd::DeclineInvite(i.from, i.party)));
+            b.append(&row);
+        }
+    }
+
     fn render_small(&self) {
         let b = &self.small;
         clear(b);
         b.append(&label(&self.link_text(), "tile-note"));
         let view = self.view.borrow().clone();
         let Some(v) = view else { return };
+        self.invite_rows(b, &v);
         for (party, from) in &v.join_requests {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let l = label(&format!("#{} wants to join", sc_cockpit_social::codes::tag(&from.identity)), "btn-label");
@@ -380,6 +395,7 @@ impl Social {
         b.append(&label(&format!("your friend code: {}  (tag #{})", v.my_code, &v.my_code[..4]), "btn-label"));
 
         b.append(&label("PARTY", "section"));
+        self.invite_rows(b, &v);
         match v.parties.first() {
             None => {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -458,7 +474,8 @@ impl Social {
         if v.friends.is_empty() {
             b.append(&label("no friends yet: share your friend code, or add theirs", "tile-note"));
         }
-        let party = v.parties.first().map(|p| p.id);
+        // In a private party only the leader invites (SPEC §8).
+        let party = v.parties.first().filter(|p| p.code.is_some() || p.i_lead).map(|p| p.id);
         for (f, online) in &v.friends {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let l = label(&format!("{} {} #{}", if *online { "●" } else { "○" }, f.name, sc_cockpit_social::codes::tag(&f.public.identity)), "btn-label");
