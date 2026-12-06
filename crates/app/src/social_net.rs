@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use sc_cockpit_social::client::{Event, Friend, FriendStatus, Session};
 use sc_cockpit_social::codes;
 use sc_cockpit_social::identity::{Identity, Public};
-use sc_cockpit_social::payload::{self, Away, BeaconKind, Direct, MemberStatus, PartyMsg};
+use sc_cockpit_social::payload::{self, Away, BeaconKind, Direct, MemberStatus, PartyMsg, Say};
 use sc_cockpit_social::wire::{self, ClientMsg, ServerMsg};
 use sc_cockpit_social::{Key, PartyId};
 use tokio_tungstenite::tungstenite::Message;
@@ -40,9 +40,17 @@ pub enum Cmd {
     Status(MemberStatus),
     /// Away (game closed and the app idle 5 minutes) or back online.
     Away(Away),
-    Preset(PartyId, u16),
-    Emote(PartyId, u16),
-    Beacon(BeaconKind),
+    /// The bool: to my squad only.
+    Preset(PartyId, u16, bool),
+    Emote(PartyId, u16, bool),
+    /// The bool: to my squad only (then not to friends).
+    Beacon(BeaconKind, bool),
+    /// Leader: squads (SPEC §8).
+    CreateSquad(PartyId, String),
+    RenameSquad(PartyId, u32, String),
+    RemoveSquad(PartyId, u32),
+    /// Put a member in a squad, or in none.
+    AssignSquad(PartyId, Key, Option<u32>),
     Invite(Key, PartyId),
     AcceptInvite(Key, PartyId),
     DeclineInvite(Key, PartyId),
@@ -72,6 +80,15 @@ pub struct MemberView {
     pub me: bool,
     pub status: Option<MemberStatus>,
     pub presence: Presence,
+    /// The squad they are in.
+    pub squad: Option<u32>,
+}
+
+/// A squad as the party list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SquadView {
+    pub id: u32,
+    pub name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +98,15 @@ pub struct PartyView {
     pub i_lead: bool,
     /// Friends of members join without approval (leader's option).
     pub friends_skip: bool,
+    /// In display order: my squad's members first, then the other squads',
+    /// then those in no squad (`PartyState::grouped`).
     pub members: Vec<MemberView>,
+    /// The same members by group: (squad, members); the last group is
+    /// `None`, members in no squad.
+    pub groups: Vec<(Option<SquadView>, Vec<MemberView>)>,
+    /// Every squad, in the leader's order.
+    pub squads: Vec<SquadView>,
+    pub my_squad: Option<u32>,
 }
 
 /// A friend's beacon that names their party.
@@ -164,25 +189,38 @@ fn view(s: &Session, ui: &Ui) -> View {
     let parties = s
         .parties
         .iter()
-        .map(|(id, p)| PartyView {
-            id: *id,
-            code: p.code.clone(),
-            i_lead: p.leader == Some(me),
-            friends_skip: p.friends_skip,
-            members: p
-                .members
-                .iter()
-                // Blocked members are hidden (SPEC §8).
-                .filter(|m| !s.blocked.contains(&m.identity))
-                .map(|m| MemberView {
-                    identity: m.identity,
-                    label: if m.identity == me { "you".into() } else { label(&s.friends, p.statuses.get(&m.identity), &m.identity) },
-                    leader: p.leader == Some(m.identity),
-                    me: m.identity == me,
-                    status: p.statuses.get(&m.identity).cloned(),
-                    presence: presence(p.offline.contains(&m.identity), p.statuses.get(&m.identity)),
+        .map(|(id, p)| {
+            let groups: Vec<(Option<SquadView>, Vec<MemberView>)> = p
+                .grouped(&me)
+                .into_iter()
+                .map(|(sq, members)| {
+                    let members = members
+                        .iter()
+                        // Blocked members are hidden (SPEC §8).
+                        .filter(|m| !s.blocked.contains(&m.identity))
+                        .map(|m| MemberView {
+                            identity: m.identity,
+                            label: if m.identity == me { "you".into() } else { label(&s.friends, p.statuses.get(&m.identity), &m.identity) },
+                            leader: p.leader == Some(m.identity),
+                            me: m.identity == me,
+                            status: p.statuses.get(&m.identity).cloned(),
+                            presence: presence(p.offline.contains(&m.identity), p.statuses.get(&m.identity)),
+                            squad: sq.map(|q| q.id),
+                        })
+                        .collect();
+                    (sq.map(|q| SquadView { id: q.id, name: q.name.clone() }), members)
                 })
-                .collect(),
+                .collect();
+            PartyView {
+                id: *id,
+                code: p.code.clone(),
+                i_lead: p.leader == Some(me),
+                friends_skip: p.friends_skip,
+                members: groups.iter().flat_map(|(_, m)| m.iter().cloned()).collect(),
+                groups,
+                squads: p.squads.iter().map(|q| SquadView { id: q.id, name: q.name.clone() }).collect(),
+                my_squad: p.squad_of(&me).map(|q| q.id),
+            }
         })
         .collect();
     let now = std::time::Instant::now();
@@ -244,6 +282,11 @@ fn preset_notice(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus
 /// default): then it is dropped unseen.
 fn beacon_notice(receive: BeaconReceive, friends: &BTreeMap<Key, Friend>, from: &Key, kind: BeaconKind) -> Option<String> {
     receive.wants(kind).then(|| format!("beacon from {}: {}", label(friends, None, from), beacon_name(kind)))
+}
+
+/// Marks a notice that came to our squad only.
+fn squad_mark(squad: bool, text: String) -> String {
+    if squad { format!("[squad] {text}") } else { text }
 }
 
 pub fn beacon_name(kind: BeaconKind) -> &'static str {
@@ -414,8 +457,8 @@ async fn session(
                         Event::NoSuchParty => notice(ui, "no party with that code".into()),
                         Event::Declined(_) => notice(ui, "the leader declined your join request".into()),
                         Event::PartyGone(_) => notice(ui, "you are no longer in the party".into()),
-                        Event::Beacon { from, kind, party } => {
-                            if let Some(n) = beacon_notice(ui.receive, &s.friends, &from, kind) {
+                        Event::Beacon { from, kind, party, squad } => {
+                            if let Some(n) = beacon_notice(ui.receive, &s.friends, &from, kind).map(|n| squad_mark(squad, n)) {
                                 toast(ui, n.clone());
                                 notice(ui, n);
                                 // A friend's beacon naming a party we are not in: ACCEPT asks to join it.
@@ -431,16 +474,16 @@ async fn session(
                             toast(ui, format!("{who} invites you to a party"));
                             notice(ui, format!("{who} invites you to a party (answer on the SOCIAL page within 10 minutes)"));
                         }
-                        Event::Preset { party, from, index } => {
+                        Event::Preset { party, from, index, squad } => {
                             let st = s.parties.get(&party).and_then(|p| p.statuses.get(&from));
                             if let Some(n) = preset_notice(&s.friends, st, &from, index) {
-                                notice(ui, n);
+                                notice(ui, squad_mark(squad, n));
                             }
                         }
-                        Event::Emote { party, from, index } => {
+                        Event::Emote { party, from, index, squad } => {
                             let st = s.parties.get(&party).and_then(|p| p.statuses.get(&from));
                             if let Some(n) = emote_notice(&s.friends, st, &from, index) {
-                                notice(ui, n);
+                                notice(ui, squad_mark(squad, n));
                             }
                         }
                         Event::Limited => notice(ui, "slow down: the relay limited a request".into()),
@@ -515,9 +558,21 @@ async fn session(
                             ui.last_status = Some(st);
                         }
                     }
-                    Cmd::Preset(p, i) => out.extend(s.to_party(&p, &PartyMsg::Preset(i))),
-                    Cmd::Emote(p, i) => out.extend(s.to_party(&p, &PartyMsg::Emote(i))),
-                    Cmd::Beacon(kind) => {
+                    Cmd::Preset(p, i, false) => out.extend(s.to_party(&p, &PartyMsg::Preset(i))),
+                    Cmd::Emote(p, i, false) => out.extend(s.to_party(&p, &PartyMsg::Emote(i))),
+                    Cmd::Preset(p, i, true) => out.extend(s.to_squad(&p, Say::Preset(i))),
+                    Cmd::Emote(p, i, true) => out.extend(s.to_squad(&p, Say::Emote(i))),
+                    Cmd::Beacon(kind, true) => {
+                        // To my squad in each party where I have one; not to friends.
+                        for p in s.parties.keys().copied().collect::<Vec<_>>() {
+                            out.extend(s.to_squad(&p, Say::Beacon { kind }));
+                        }
+                    }
+                    Cmd::CreateSquad(p, name) => out.extend(s.create_squad(&p, &name)),
+                    Cmd::RenameSquad(p, id, name) => out.extend(s.rename_squad(&p, id, &name)),
+                    Cmd::RemoveSquad(p, id) => out.extend(s.remove_squad(&p, id)),
+                    Cmd::AssignSquad(p, k, id) => out.extend(s.assign_squad(&p, &k, id)),
+                    Cmd::Beacon(kind, false) => {
                         for p in s.parties.keys().copied().collect::<Vec<_>>() {
                             out.extend(s.to_party(&p, &PartyMsg::Beacon { kind }));
                         }
@@ -637,6 +692,12 @@ mod tests {
         assert_eq!(label(&friends, None, &p.identity), format!("Ben [TEST] #{}", codes::tag(&p.identity)));
         friends.get_mut(&p.identity).unwrap().org.clear();
         assert_eq!(label(&friends, None, &p.identity), format!("Ben #{}", codes::tag(&p.identity)));
+    }
+
+    #[test]
+    fn squad_only_notices_are_marked() {
+        assert_eq!(squad_mark(true, "Ann: Ready".into()), "[squad] Ann: Ready");
+        assert_eq!(squad_mark(false, "Ann: Ready".into()), "Ann: Ready");
     }
 
     #[test]

@@ -123,9 +123,37 @@ first.
   with it.
 - `ToParty { party, epoch, blob }` -> every other member gets `FromParty {
   party, from, epoch, blob }`. `blob` is sealed with the party key of that
-  epoch: status, presets, emotes, beacons.
+  epoch: status, presets, emotes, beacons, squads (below).
 - `SetOpen { party, open }` (leader only): private mode on or off; turning it
   on drops the code.
+
+### Squads (SPEC SS8)
+
+Squads are not relay state: the relay has no squad messages and knows
+nothing of them. They travel inside `ToParty` blobs (`payload::PartyMsg`
+in `crates/social`):
+
+- `Squads(list)`: the leader's whole squad list, each squad an `id`
+  (stays the same across renames), a name (cleaned like a display name, at
+  most 24 characters) and the identity keys of its members. At most 8
+  squads; a member in more than one counts in the first. Members take it
+  only from the current leader and drop non-members from it. The leader
+  sends it on every change, to newcomers right after their party key
+  (to the whole party), to members back in contact after a drop, and after
+  a removal on the new epoch. Every member also takes a member who leaves
+  out of their squad by itself.
+- `ToSquad { squad, say }`: a preset, emote or beacon for the sender's own
+  squad. It is sealed with the one party key and goes to every member like
+  any `ToParty`; a receiver shows it only when both it and the sender are in
+  squad `squad` by the receiver's current list, and drops it otherwise
+  (members outside the squad can technically open it).
+- What the relay can tell: it cannot read whether a `ToParty` is
+  party-wide, squad-only or a squad list, and squad-only messages go to
+  every member, so delivery does not give it away. Only the size differs:
+  a squad-only preset, emote or beacon is a few bytes longer than the
+  party-wide one, and a squad list grows with its names and members, so the
+  relay could guess from message sizes (SPEC SS8 already accepts that it
+  sees sizes and timing).
 
 ### Offline members (SPEC SS8: online, away, offline)
 

@@ -151,6 +151,18 @@ Needs a relay server run by this project. All of it is opt-in.
   the list is always shared with the party.
 - Leader controls: squads, private mode (only the leader invites), removing
   members and blocking them from rejoining that party.
+  **Decided (squads):** named sub-groups. The leader splits the party into
+  named squads (e.g. Alpha, Bravo); members see their squad grouped first
+  and can send presets/beacons to their squad only. Nothing else changes.
+  Only the leader creates, renames and removes squads and assigns members;
+  a member is in at most one squad, and may be in none. Squad names follow
+  the display-name rules (24 characters, control and invisible characters
+  stripped). Squads travel sealed inside the party like everything else:
+  the relay learns no squad names or membership. Members who join later get
+  the current squads; a member who leaves or is removed leaves their squad.
+  The party list shows the viewer's squad first, then the other squads,
+  then members in no squad. Presets, emotes and beacons can go to "my squad
+  only" (a squad-only beacon goes to no friends).
 - Preset messages and emotes only, no free text.
 - Moderation (**decided**): none on the server in v1. The only free text is
   the display name, seen only by accepted friends and approved party members.
