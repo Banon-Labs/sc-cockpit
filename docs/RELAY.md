@@ -77,6 +77,14 @@ first.
   an ordinary join request for the leader, and `AskToJoin { party }` to the
   friend, who is told (and, see below, can vouch). The leader always
   decides.
+- Vouching and "friends of members skip approval" (SPEC SS8, leader's
+  option, off by default): a member who gets `AskToJoin` from a friend
+  sends the leader `Vouch { party, who }` (sealed `Direct`; the leader
+  vouches for its own friends itself). The leader's app shows a join request
+  as "friend of ..." and, when the leader has turned the option on, admits
+  a vouched request (and its own friends) with an ordinary `Admit`. The
+  option lives only in the leader's app; the relay knows nothing of it and
+  still admits only on the leader's `Admit`.
 - Beacons to friends carry the sender's party id (or none). Accepting one
   does the same as joining a friend's party: `JoinById` plus `AskToJoin` to
   the sender; the leader approves. Party beacons go inside `ToParty`.

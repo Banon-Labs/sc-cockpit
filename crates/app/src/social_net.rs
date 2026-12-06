@@ -48,6 +48,8 @@ pub enum Cmd {
     DeclineInvite(Key, PartyId),
     /// Ask to join the party a friend is in (one step; the leader approves).
     JoinFriend(Key),
+    /// Leader: let friends of members skip approval (off by default).
+    FriendsSkip(PartyId, bool),
     /// Answer a friend's beacon by asking to join their party.
     AcceptBeacon(Key, PartyId),
     DismissBeacon(Key),
@@ -77,6 +79,8 @@ pub struct PartyView {
     pub id: PartyId,
     pub code: Option<String>,
     pub i_lead: bool,
+    /// Friends of members join without approval (leader's option).
+    pub friends_skip: bool,
     pub members: Vec<MemberView>,
 }
 
@@ -111,7 +115,8 @@ pub struct View {
     pub friend_status: BTreeMap<Key, FriendStatus>,
     pub requests: Vec<Public>,
     pub parties: Vec<PartyView>,
-    pub join_requests: Vec<(PartyId, Public)>,
+    /// (party, who, "friend of ..." when a member vouched).
+    pub join_requests: Vec<(PartyId, Public, Option<String>)>,
     /// Newest last.
     pub notices: VecDeque<String>,
 }
@@ -128,7 +133,6 @@ pub struct Config {
 
 struct Ui {
     online: BTreeMap<Key, bool>,
-    join_requests: Vec<(PartyId, Public)>,
     notices: VecDeque<String>,
     link: Link,
     last_status: Option<MemberStatus>,
@@ -160,6 +164,7 @@ fn view(s: &Session, ui: &Ui) -> View {
             id: *id,
             code: p.code.clone(),
             i_lead: p.leader == Some(me),
+            friends_skip: p.friends_skip,
             members: p
                 .members
                 .iter()
@@ -197,7 +202,11 @@ fn view(s: &Session, ui: &Ui) -> View {
         friend_status: s.friend_status.clone(),
         requests: s.requests.values().cloned().collect(),
         parties,
-        join_requests: ui.join_requests.clone(),
+        join_requests: s
+            .join_requests
+            .iter()
+            .map(|j| (j.party, j.from, j.friend_of.map(|k| if k == me { "yours".to_owned() } else { label(&s.friends, None, &k) })))
+            .collect(),
         notices: ui.notices.clone(),
     }
 }
@@ -270,7 +279,7 @@ async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_chann
     let Config { relay, name, visible, identity, data, friends_path, receive } = cfg;
     let mut s = Session::new(identity, &name, data.friends);
     s.blocked = data.blocked.into_iter().collect();
-    let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive, away: Away::Online, friend_status_sent: None, beacons: Vec::new() };
+    let mut ui = Ui { online: BTreeMap::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive, away: Away::Online, friend_status_sent: None, beacons: Vec::new() };
     let mut delay = Duration::from_secs(2);
     loop {
         ui.link = Link::Connecting;
@@ -283,7 +292,6 @@ async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_chann
         // Parties are kept: the relay holds them for two minutes (Welcome says which).
         ui.online.clear();
         ui.friend_status_sent = None;
-        ui.join_requests.clear();
         let reason = match result {
             Ok(()) => "connection closed".to_owned(),
             Err(e) => e,
@@ -382,9 +390,9 @@ async fn session(
                         Event::FriendDeclined(_) => notice(ui, "friend request declined".into()),
                         Event::LookupFailed => notice(ui, "no one online with that friend code".into()),
                         Event::LookupBlocked => notice(ui, "you blocked that person; unblock them on the SOCIAL page first".into()),
-                        Event::JoinRequest { party, from } => {
-                            notice(ui, format!("#{} asks to join your party", codes::tag(&from.identity)));
-                            ui.join_requests.push((party, from));
+                        Event::JoinRequest { from, friend_of, .. } => {
+                            let by = friend_of.map(|k| format!(" (friend of {})", if k == s.public().identity { "yours".into() } else { label(&s.friends, None, &k) })).unwrap_or_default();
+                            notice(ui, format!("#{} asks to join your party{by}", codes::tag(&from.identity)));
                         }
                         Event::JoinPending => notice(ui, "join request sent; waiting for the leader".into()),
                         Event::NoSuchParty => notice(ui, "no party with that code".into()),
@@ -442,7 +450,6 @@ async fn session(
                     Cmd::Block(k) => {
                         let (m, _) = s.block(&k);
                         out.extend(m);
-                        ui.join_requests.retain(|(_, f)| f.identity != k);
                         save(s, friends_path);
                     }
                     Cmd::SetOrg(k, org) => {
@@ -461,14 +468,9 @@ async fn session(
                     }
                     Cmd::CreateParty { open } => out.push(s.create_party(open)),
                     Cmd::Join(code) => out.push(ClientMsg::JoinByCode { code }),
-                    Cmd::Admit(p, k) => {
-                        ui.join_requests.retain(|(pp, f)| !(*pp == p && f.identity == k));
-                        out.push(ClientMsg::Admit { party: p, member: k });
-                    }
-                    Cmd::DeclineJoin(p, k) => {
-                        ui.join_requests.retain(|(pp, f)| !(*pp == p && f.identity == k));
-                        out.push(ClientMsg::Decline { party: p, member: k });
-                    }
+                    Cmd::Admit(p, k) => out.push(s.answer_join(&p, &k, true)),
+                    Cmd::DeclineJoin(p, k) => out.push(s.answer_join(&p, &k, false)),
+                    Cmd::FriendsSkip(p, on) => out.extend(s.set_friends_skip(&p, on)),
                     Cmd::Remove(p, k) => out.push(ClientMsg::Remove { party: p, member: k, block: true }),
                     Cmd::Leave(p) => out.push(ClientMsg::Leave { party: p }),
                     Cmd::SetOpen(p, open) => out.push(ClientMsg::SetOpen { party: p, open }),

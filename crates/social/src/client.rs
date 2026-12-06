@@ -49,6 +49,19 @@ pub struct PartyState {
     pub statuses: BTreeMap<Key, MemberStatus>,
     /// Members the relay has lost contact with; removed after two minutes.
     pub offline: BTreeSet<Key>,
+    /// Leader's option: friends of members join without approval. Off by
+    /// default; kept by the leader's app only.
+    pub friends_skip: bool,
+}
+
+/// A join request waiting for the leader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinReq {
+    pub party: PartyId,
+    pub from: Public,
+    /// The member (possibly the leader) whose friend this is, if any.
+    pub friend_of: Option<Key>,
+    pub until: Instant,
 }
 
 impl PartyState {
@@ -89,7 +102,8 @@ pub enum Event {
     PartyCreated(PartyId),
     JoinPending,
     NoSuchParty,
-    JoinRequest { party: PartyId, from: Public },
+    /// `friend_of`: the member who vouched (a friend of theirs), if any.
+    JoinRequest { party: PartyId, from: Public, friend_of: Option<Key> },
     Declined(PartyId),
     PartyChanged(PartyId),
     PartyGone(PartyId),
@@ -132,6 +146,10 @@ pub struct Session {
     /// As leader: friends invited to a party, admitted without asking again
     /// until the invite expires (the invite was the leader's approval).
     offered: BTreeMap<(PartyId, Key), Instant>,
+    /// As leader: join requests waiting for an answer, oldest first.
+    pub join_requests: Vec<JoinReq>,
+    /// As leader: (party, who) -> (the member who vouched, until).
+    vouches: BTreeMap<(PartyId, Key), (Key, Instant)>,
     /// Blocked locally (SPEC §8): nothing from them is shown, no friendship,
     /// and as leader their join requests are declined unseen.
     pub blocked: BTreeSet<Key>,
@@ -157,6 +175,8 @@ impl Session {
             now: Instant::now(),
             invites: Vec::new(),
             offered: BTreeMap::new(),
+            join_requests: Vec::new(),
+            vouches: BTreeMap::new(),
             blocked: BTreeSet::new(),
             friend_status: BTreeMap::new(),
             friends: friends.into_iter().map(|f| (f.public.identity, f)).collect(),
@@ -228,6 +248,8 @@ impl Session {
         self.asked.remove(who);
         self.invites.retain(|i| i.from != *who);
         self.offered.retain(|(_, k), _| k != who);
+        self.join_requests.retain(|j| j.from.identity != *who);
+        self.vouches.retain(|(_, k), _| k != who);
         for p in self.parties.values_mut() {
             p.statuses.remove(who);
         }
@@ -303,6 +325,54 @@ impl Session {
         self.direct(&self.friends.get(who)?.public, d)
     }
 
+    /// As leader: who vouches for `who` joining `party`. Our own friends
+    /// count (the leader is a member); otherwise a current member's vouch.
+    fn voucher(&self, party: &PartyId, who: &Key) -> Option<Key> {
+        if self.friends.contains_key(who) {
+            return Some(self.me.public().identity);
+        }
+        let members = &self.parties.get(party)?.members;
+        self.vouches.get(&(*party, *who)).filter(|(m, until)| *until > self.now && members.iter().any(|x| x.identity == *m)).map(|(m, _)| *m)
+    }
+
+    /// Record a vouch; admit a waiting request if the party lets friends of
+    /// members skip approval, else mark the request with who vouched.
+    fn vouched(&mut self, party: PartyId, who: Key, by: Key) -> Option<ClientMsg> {
+        self.vouches.insert((party, who), (by, self.now + Duration::from_secs(INVITE_SECS.into())));
+        let skip = self.parties.get(&party).is_some_and(|p| p.friends_skip);
+        let pos = self.join_requests.iter().position(|j| j.party == party && j.from.identity == who)?;
+        if skip {
+            self.join_requests.remove(pos);
+            Some(ClientMsg::Admit { party, member: who })
+        } else {
+            self.join_requests[pos].friend_of = Some(by);
+            None
+        }
+    }
+
+    /// As leader: let friends of members skip approval, or not (off by
+    /// default). Turning it on admits vouched requests already waiting.
+    pub fn set_friends_skip(&mut self, party: &PartyId, on: bool) -> Vec<ClientMsg> {
+        if !self.is_leader(party) {
+            return vec![];
+        }
+        if let Some(p) = self.parties.get_mut(party) {
+            p.friends_skip = on;
+        }
+        if !on {
+            return vec![];
+        }
+        let ready: Vec<Key> = self.join_requests.iter().filter(|j| j.party == *party && self.voucher(party, &j.from.identity).is_some()).map(|j| j.from.identity).collect();
+        self.join_requests.retain(|j| !(j.party == *party && ready.contains(&j.from.identity)));
+        ready.into_iter().map(|member| ClientMsg::Admit { party: *party, member }).collect()
+    }
+
+    /// As leader: admit or decline a waiting join request.
+    pub fn answer_join(&mut self, party: &PartyId, who: &Key, admit: bool) -> ClientMsg {
+        self.join_requests.retain(|j| !(j.party == *party && j.from.identity == *who));
+        if admit { ClientMsg::Admit { party: *party, member: *who } } else { ClientMsg::Decline { party: *party, member: *who } }
+    }
+
     /// Advance the clock and drop what expired. Returns true when something
     /// shown to the user went away.
     pub fn tick(&mut self, now: Instant) -> bool {
@@ -310,7 +380,10 @@ impl Session {
         let before = self.invites.len();
         self.invites.retain(|i| i.until > now);
         self.offered.retain(|_, until| *until > now);
-        self.invites.len() != before
+        self.vouches.retain(|_, (_, until)| *until > now);
+        let joins = self.join_requests.len();
+        self.join_requests.retain(|j| j.until > now);
+        self.invites.len() != before || self.join_requests.len() != joins
     }
 
     /// Invite a friend to a party. In a private party only the leader may
@@ -446,7 +519,18 @@ impl Session {
                         }
                     }
                     Direct::Beacon { kind, party } if friend || in_party => evs.push(Event::Beacon { from: from.identity, party, kind }),
-                    Direct::AskToJoin { party } if friend && self.parties.contains_key(&party) => evs.push(Event::AskToJoin { from: from.identity, party }),
+                    Direct::AskToJoin { party } if friend && self.parties.contains_key(&party) => {
+                        // A friend of ours asks to join a party we are in: we vouch for them.
+                        if self.is_leader(&party) {
+                            msgs.extend(self.vouched(party, from.identity, me));
+                        } else if let Some(leader) = self.parties[&party].leader.and_then(|l| self.parties[&party].members.iter().find(|m| m.identity == l).copied()) {
+                            msgs.extend(self.direct(&leader, &Direct::Vouch { party, who: from }));
+                        }
+                        evs.push(Event::AskToJoin { from: from.identity, party });
+                    }
+                    Direct::Vouch { party, who } if self.is_leader(&party) && who.identity != from.identity && self.parties[&party].members.iter().any(|m| m.identity == from.identity) => {
+                        msgs.extend(self.vouched(party, who.identity, from.identity));
+                    }
                     Direct::Invite { party, code, expires_s } if friend && !self.parties.contains_key(&party) => {
                         let secs = expires_s.min(INVITE_SECS);
                         self.invites.retain(|i| !(i.from == from.identity && i.party == party));
@@ -486,7 +570,15 @@ impl Session {
                     self.offered.remove(&(party, from.identity));
                     msgs.push(ClientMsg::Admit { party, member: from.identity });
                 } else {
-                    evs.push(Event::JoinRequest { party, from });
+                    let friend_of = self.voucher(&party, &from.identity);
+                    if self.is_leader(&party) && friend_of.is_some() && self.parties.get(&party).is_some_and(|p| p.friends_skip) {
+                        // The leader let friends of members skip approval.
+                        msgs.push(ClientMsg::Admit { party, member: from.identity });
+                    } else {
+                        self.join_requests.retain(|j| !(j.party == party && j.from.identity == from.identity));
+                        self.join_requests.push(JoinReq { party, from, friend_of, until: self.now + Duration::from_secs(INVITE_SECS.into()) });
+                        evs.push(Event::JoinRequest { party, from, friend_of });
+                    }
                 }
             }
             ServerMsg::Declined { party } => evs.push(Event::Declined(party)),
@@ -503,6 +595,8 @@ impl Session {
                 p.code = code;
                 p.offline = offline;
                 p.statuses.retain(|k, _| after.contains(k));
+                // Admitted (by us or by whoever leads now): no longer waiting.
+                self.join_requests.retain(|j| !(j.party == party && after.contains(&j.from.identity)));
                 let leader_now = leader == me;
                 if leader_now && was_leader {
                     if before.difference(&after).next().is_some() {

@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::PartyId;
+use crate::identity::Public;
 use crate::seal::SecretKey;
 
 pub const MAX_NAME_CHARS: usize = 24;
@@ -75,6 +76,9 @@ pub enum Direct {
     /// To a friend who is in `party`: we are asking the leader to let us in
     /// (by `JoinById`); they may vouch for us. Only from friends.
     AskToJoin { party: PartyId },
+    /// From a member to the party's leader: `who` is my friend and asked to
+    /// join. The leader may let friends of members skip approval.
+    Vouch { party: PartyId, who: Public },
     /// A help request. `party`: the sender's party, so accepting it can ask
     /// to join (SPEC §8: accepting a beacon joins the sender's party).
     Beacon { kind: BeaconKind, party: Option<PartyId> },

@@ -95,6 +95,11 @@ fn friend_party_note(fs: Option<&FriendStatus>, v: &View) -> String {
     }
 }
 
+/// " (friend of Ben #7K2Q)" when a member vouched for a join request.
+fn friend_of_note(by: &Option<String>) -> String {
+    by.as_ref().map(|b| format!(" (friend of {b})")).unwrap_or_default()
+}
+
 /// " [ORG]" for a non-empty local org tag.
 fn org_suffix(org: &str) -> String {
     if org.is_empty() { String::new() } else { format!(" [{org}]") }
@@ -452,9 +457,9 @@ impl Social {
         let view = self.view.borrow().clone();
         let Some(v) = view else { return };
         self.invite_rows(b, &v);
-        for (party, from) in &v.join_requests {
+        for (party, from, by) in &v.join_requests {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let l = label(&format!("#{} wants to join", sc_cockpit_social::codes::tag(&from.identity)), "btn-label");
+            let l = label(&format!("#{} wants to join{}", sc_cockpit_social::codes::tag(&from.identity), friend_of_note(by)), "btn-label");
             l.set_hexpand(true);
             row.append(&l);
             row.append(&self.act("ADMIT", Cmd::Admit(*party, from.identity)));
@@ -560,6 +565,9 @@ impl Social {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 if p.i_lead {
                     row.append(&self.act(if p.code.is_some() { "MAKE PRIVATE" } else { "OPEN WITH CODE" }, Cmd::SetOpen(p.id, p.code.is_none())));
+                    let skip = self.act(&format!("{} friends of members skip approval", if p.friends_skip { "■" } else { "□" }), Cmd::FriendsSkip(p.id, !p.friends_skip));
+                    skip.set_tooltip_text(Some("a member's friend who asks to join (or your own friend) gets in without your ADMIT; off by default"));
+                    row.append(&skip);
                 }
                 row.append(&self.act("LEAVE", Cmd::Leave(p.id)));
                 b.append(&row);
@@ -579,9 +587,9 @@ impl Social {
                 b.append(&emotes);
             }
         }
-        for (party, from) in &v.join_requests {
+        for (party, from, by) in &v.join_requests {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let l = label(&format!("#{} asks to join", sc_cockpit_social::codes::tag(&from.identity)), "btn-label");
+            let l = label(&format!("#{} asks to join{}", sc_cockpit_social::codes::tag(&from.identity), friend_of_note(by)), "btn-label");
             l.set_hexpand(true);
             row.append(&l);
             row.append(&self.act("ADMIT", Cmd::Admit(*party, from.identity)));

@@ -339,3 +339,41 @@ fn ask_to_join_a_private_party_and_answer_a_beacon() {
     // Not a friend: nothing is sent.
     assert!(n.s[&c].ask_to_join(&d, &party).is_empty());
 }
+
+#[test]
+fn friends_of_members_skip_approval_only_when_the_leader_says_so() {
+    let mut n = Net::new();
+    let (a, b, c, d, e) = (n.add("Ann"), n.add("Ben"), n.add("Cal"), n.add("Dan"), n.add("Eve"));
+    n.befriend(a, b);
+    n.befriend(b, c);
+    n.befriend(a, d);
+    let party = n.party(a, true);
+    let code = n.s[&a].parties[&party].code.clone().unwrap();
+    n.send(b, ClientMsg::JoinByCode { code: code.clone() });
+    n.send(a, ClientMsg::Admit { party, member: b });
+    assert!(!n.s[&a].parties[&party].friends_skip, "off by default");
+
+    // Off: Cal (Ben's friend) asks through Ben. Ben vouches to the leader, who still decides.
+    let m = n.s[&c].ask_to_join(&b, &party);
+    n.sends(c, m);
+    assert!(!n.s[&c].parties.contains_key(&party));
+    let waiting: Vec<_> = n.s[&a].join_requests.iter().map(|j| (j.from.identity, j.friend_of)).collect();
+    assert_eq!(waiting, vec![(c, Some(b))], "marked as Ben's friend");
+
+    // A member cannot switch it; the leader turning it on admits the vouched request.
+    assert!(n.s.get_mut(&b).unwrap().set_friends_skip(&party, true).is_empty());
+    let m = n.s.get_mut(&a).unwrap().set_friends_skip(&party, true);
+    assert_eq!(m, vec![ClientMsg::Admit { party, member: c }]);
+    n.sends(a, m);
+    assert!(n.s[&c].parties[&party].epoch().is_some(), "Cal is in, with the key");
+
+    // On: the leader's own friend gets in by code without an ADMIT; a stranger still waits.
+    n.send(d, ClientMsg::JoinByCode { code: code.clone() });
+    assert!(n.s[&d].parties.contains_key(&party));
+    n.take(a);
+    n.send(e, ClientMsg::JoinByCode { code });
+    assert!(n.take(a).iter().any(|ev| matches!(ev, Event::JoinRequest { from, friend_of: None, .. } if from.identity == e)));
+    assert!(!n.s[&e].parties.contains_key(&party));
+    // A vouch from someone outside the party counts for nothing.
+    assert!(n.s[&a].join_requests.iter().all(|j| j.friend_of.is_none()));
+}
