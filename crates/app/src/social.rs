@@ -10,14 +10,12 @@ use std::time::Instant;
 use gtk::glib;
 use gtk::prelude::*;
 use sc_cockpit_social::identity::Identity;
-use sc_cockpit_social::payload::{BeaconKind, MemberStatus};
+use sc_cockpit_social::payload::{BeaconKind, MemberStatus, PRESETS};
 
 use crate::social_cfg::{self, SocialSettings};
 use crate::social_net::{self, Cmd, Link, View};
 use crate::textfield::TextField;
 
-/// Preset messages (this project's own wording). Index = what is sent.
-pub const PRESETS: &[&str] = &["On my way", "Need help here", "Ready", "Wait for me", "Thanks", "Leaving soon"];
 const BEACONS: &[(BeaconKind, &str)] = &[(BeaconKind::Medical, "Medical"), (BeaconKind::Reinforcements, "Reinforcements"), (BeaconKind::Mining, "Mining"), (BeaconKind::Fuel, "Fuel")];
 
 pub struct Social {

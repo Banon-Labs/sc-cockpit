@@ -9,6 +9,15 @@ use crate::seal::SecretKey;
 
 pub const MAX_NAME_CHARS: usize = 24;
 
+/// Preset messages (this project's own wording). The index is what is sent;
+/// the text never travels, so no free text reaches the party (SPEC §8).
+pub const PRESETS: &[&str] = &["On my way", "Need help here", "Ready", "Wait for me", "Thanks", "Leaving soon"];
+
+/// The text of a received preset; `None` for an index this build does not know.
+pub fn preset_text(index: u16) -> Option<&'static str> {
+    PRESETS.get(usize::from(index)).copied()
+}
+
 /// Clean a display name: no control or invisible characters, trimmed, at most
 /// [`MAX_NAME_CHARS`] characters.
 pub fn clean_name(name: &str) -> String {
@@ -88,6 +97,14 @@ mod tests {
         assert_eq!(clean_name("\u{202E}evil"), "evil");
         assert_eq!(clean_name(&"x".repeat(40)).chars().count(), MAX_NAME_CHARS);
         assert_eq!(clean_name("Ünïcødé ok"), "Ünïcødé ok");
+    }
+
+    #[test]
+    fn presets_by_index() {
+        assert_eq!(preset_text(0), Some("On my way"));
+        assert_eq!(preset_text(PRESETS.len() as u16 - 1), Some("Leaving soon"));
+        assert_eq!(preset_text(PRESETS.len() as u16), None);
+        assert_eq!(preset_text(u16::MAX), None);
     }
 
     #[test]

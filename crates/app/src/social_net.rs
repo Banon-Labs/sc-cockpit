@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use sc_cockpit_social::client::{Event, Friend, Session};
 use sc_cockpit_social::codes;
 use sc_cockpit_social::identity::{Identity, Public};
-use sc_cockpit_social::payload::{BeaconKind, Direct, MemberStatus, PartyMsg};
+use sc_cockpit_social::payload::{self, BeaconKind, Direct, MemberStatus, PartyMsg};
 use sc_cockpit_social::wire::{self, ClientMsg, ServerMsg};
 use sc_cockpit_social::{Key, PartyId};
 use tokio_tungstenite::tungstenite::Message;
@@ -129,6 +129,12 @@ fn view(s: &Session, ui: &Ui) -> View {
         join_requests: ui.join_requests.clone(),
         notices: ui.notices.clone(),
     }
+}
+
+/// What a received preset shows: its text, never its number. An index this
+/// build does not know is dropped.
+fn preset_notice(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>, from: &Key, index: u16) -> Option<String> {
+    payload::preset_text(index).map(|t| format!("{}: {t}", label(friends, statuses, from)))
 }
 
 fn notice(ui: &mut Ui, text: String) {
@@ -260,7 +266,12 @@ async fn session(
                         Event::PartyGone(_) => notice(ui, "you are no longer in the party".into()),
                         Event::Beacon { from, kind, .. } => notice(ui, format!("beacon from {}: {kind:?}", label(&s.friends, None, &from))),
                         Event::Invite { from, code, .. } => notice(ui, format!("{} invites you to a party{}", label(&s.friends, None, &from), code.map(|c| format!(" (code {c})")).unwrap_or_default())),
-                        Event::Preset { from, index, .. } => notice(ui, format!("{}: preset {index}", label(&s.friends, None, &from))),
+                        Event::Preset { party, from, index } => {
+                            let st = s.parties.get(&party).and_then(|p| p.statuses.get(&from));
+                            if let Some(n) = preset_notice(&s.friends, st, &from, index) {
+                                notice(ui, n);
+                            }
+                        }
                         Event::Limited => notice(ui, "slow down: the relay limited a request".into()),
                         Event::Denied => notice(ui, "the relay did not allow that".into()),
                         Event::PartyChanged(party) => {
@@ -334,5 +345,21 @@ async fn session(
             ws.send(Message::binary(wire::encode(&m))).await.map_err(|e| e.to_string())?;
         }
         let _ = views.force_send(view(s, ui));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_cockpit_social::identity::Identity;
+
+    #[test]
+    fn presets_show_their_text() {
+        let k = Identity::generate().public().identity;
+        let st = MemberStatus { name: "Ann".into(), ..Default::default() };
+        let tag = codes::tag(&k);
+        assert_eq!(preset_notice(&BTreeMap::new(), Some(&st), &k, 2), Some(format!("Ann #{tag}: Ready")));
+        assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 0), Some(format!("#{tag}: On my way")));
+        assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 999), None, "unknown index is dropped, not shown as a number");
     }
 }
