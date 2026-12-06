@@ -12,6 +12,7 @@ mod controls;
 mod fill_cmd;
 mod focus;
 mod lock;
+mod overlay;
 mod panel;
 mod report_cmd;
 mod sender;

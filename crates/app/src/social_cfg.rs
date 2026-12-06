@@ -30,6 +30,12 @@ pub struct SocialSettings {
     /// The user's own org tag, shown beside their name on this install only.
     #[serde(default)]
     pub org: String,
+    /// The notification overlay is on by default (SPEC §8); this turns it off.
+    #[serde(default)]
+    pub overlay_off: bool,
+    /// The screen corner the overlay's toasts appear in.
+    #[serde(default)]
+    pub overlay_corner: crate::overlay::Corner,
     /// Which beacon categories to receive; all off by default (SPEC §8).
     #[serde(default)]
     pub receive: BeaconReceive,
@@ -191,6 +197,11 @@ mod tests {
         let sp = SocialSettings::path(&dir);
         assert_eq!(SocialSettings::load(&sp).unwrap(), SocialSettings::default());
         assert!(!SocialSettings::default().enabled, "off until the user turns it on");
+        assert!(!SocialSettings::default().overlay_off, "overlay on by default");
+        let o = SocialSettings { overlay_off: true, overlay_corner: crate::overlay::Corner::BottomLeft, ..Default::default() };
+        o.save(&sp).unwrap();
+        assert_eq!(SocialSettings::load(&sp).unwrap(), o);
+        assert!(std::fs::read_to_string(&sp).unwrap().contains("overlay_corner = \"bottom-left\""));
         let s = SocialSettings { enabled: true, name: "A".into(), relay: "ws://127.0.0.1:7878".into(), hide_location: true, ..Default::default() };
         s.save(&sp).unwrap();
         assert_eq!(SocialSettings::load(&sp).unwrap(), s);

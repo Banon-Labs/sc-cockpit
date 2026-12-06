@@ -15,7 +15,7 @@ pub enum Focus {
     Unknown,
 }
 
-fn hyprland_socket() -> Option<PathBuf> {
+pub(crate) fn hyprland_socket() -> Option<PathBuf> {
     let sig = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
     let run = std::env::var_os("XDG_RUNTIME_DIR")?;
     Some(Path::new(&run).join("hypr").join(sig).join(".socket.sock"))

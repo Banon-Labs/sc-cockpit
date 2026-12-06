@@ -39,6 +39,10 @@ pub struct Social {
     /// The last click or pointer movement on the dashboard.
     last_input: Cell<Instant>,
     away: Cell<Away>,
+    /// The notification overlay, made on the first toast (none without layer-shell).
+    overlay: RefCell<Option<Rc<crate::overlay::Overlay>>>,
+    /// The newest toast already handed to the overlay.
+    toast_seen: Cell<u64>,
     me: RefCell<std::rc::Weak<Social>>,
     /// Built once: their text survives re-rendering.
     fields: RefCell<Vec<Rc<TextField>>>,
@@ -179,6 +183,8 @@ impl Social {
             game_running: Cell::new(false),
             last_input: Cell::new(Instant::now()),
             away: Cell::new(Away::Online),
+            overlay: RefCell::new(None),
+            toast_seen: Cell::new(0),
             me: RefCell::new(std::rc::Weak::new()),
             fields: RefCell::new(Vec::new()),
         });
@@ -294,9 +300,12 @@ impl Social {
         self.send(Cmd::Away(self.away.get()));
         *self.note.borrow_mut() = note;
         let w = self.weak();
+        // A new connection thread numbers its toasts from 1 again.
+        self.toast_seen.set(0);
         glib::spawn_future_local(async move {
             while let Ok(v) = rx.recv().await {
                 let Some(s) = w.upgrade() else { return };
+                s.toasts(&v);
                 *s.view.borrow_mut() = Some(v);
                 s.render();
             }
@@ -357,6 +366,73 @@ impl Social {
         *self.server.borrow_mut() = server.filter(|_| running);
         self.game_running.set(running);
         self.check_away();
+    }
+
+    /// Hand new toasts to the overlay (on by default; none without layer-shell).
+    fn toasts(&self, v: &View) {
+        let seen = self.toast_seen.get();
+        let new: Vec<&String> = v.toasts.iter().filter(|(id, _)| *id > seen).map(|(_, t)| t).collect();
+        if let Some((id, _)) = v.toasts.last() {
+            self.toast_seen.set(seen.max(*id));
+        }
+        let st = self.settings.borrow().clone();
+        if new.is_empty() || st.overlay_off {
+            return;
+        }
+        if self.overlay.borrow().is_none() {
+            *self.overlay.borrow_mut() = crate::overlay::Overlay::new(st.overlay_corner);
+        }
+        if let Some(o) = self.overlay.borrow().as_ref() {
+            for t in new {
+                o.push(t.clone());
+            }
+        }
+    }
+
+    /// The overlay switch and corner: saved, applied without reconnecting.
+    fn overlay_controls(&self) -> gtk::Box {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let st = self.settings.borrow().clone();
+        let on = button(&format!("{} notification overlay", if st.overlay_off { "□" } else { "■" }));
+        on.set_tooltip_text(Some(if gtk4_layer_shell::is_supported() {
+            "toasts over the game for join requests, invites and beacons: 5 seconds, no sound, not clickable"
+        } else {
+            "needs layer-shell, which this desktop lacks: no overlay is shown"
+        }));
+        let w = self.weak();
+        on.connect_clicked(move |_| {
+            if let Some(s) = w.upgrade() {
+                let off = {
+                    let mut st = s.settings.borrow_mut();
+                    st.overlay_off = !st.overlay_off;
+                    st.overlay_off
+                };
+                if off && let Some(o) = s.overlay.borrow().as_ref() {
+                    o.clear();
+                }
+                s.save();
+                s.render();
+            }
+        });
+        row.append(&on);
+        let corner = button(&format!("corner: {}", st.overlay_corner.name()));
+        let w = self.weak();
+        corner.connect_clicked(move |_| {
+            if let Some(s) = w.upgrade() {
+                let c = {
+                    let mut st = s.settings.borrow_mut();
+                    st.overlay_corner = st.overlay_corner.next();
+                    st.overlay_corner
+                };
+                if let Some(o) = s.overlay.borrow().as_ref() {
+                    o.set_corner(c);
+                }
+                s.save();
+                s.render();
+            }
+        });
+        row.append(&corner);
+        row
     }
 
     /// The user touched the dashboard (click or pointer movement).
@@ -499,6 +575,7 @@ impl Social {
         switches.append(&self.toggle("hide location", st.hide_location, "send only the star system to your party", |s| s.hide_location = !s.hide_location));
         switches.append(&self.toggle("hide game server", st.hide_server, "do not send your game server to your party", |s| s.hide_server = !s.hide_server));
         b.append(&switches);
+        b.append(&self.overlay_controls());
         b.append(&label(&format!("display name: {}{}", if st.name.is_empty() { "(not set)" } else { &st.name }, org_suffix(&st.org)), "btn-label"));
         b.append(&self.field(0));
         let target = *self.org_target.borrow();

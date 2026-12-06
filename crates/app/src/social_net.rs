@@ -119,6 +119,8 @@ pub struct View {
     pub join_requests: Vec<(PartyId, Public, Option<String>)>,
     /// Newest last.
     pub notices: VecDeque<String>,
+    /// For the overlay: (sequence number, text), newest last.
+    pub toasts: Vec<(u64, String)>,
 }
 
 pub struct Config {
@@ -142,6 +144,8 @@ struct Ui {
     friend_status_sent: Option<Direct>,
     /// Beacons from friends naming a party we could join: (from, kind, party, until).
     beacons: Vec<(Key, BeaconKind, PartyId, std::time::Instant)>,
+    toasts: VecDeque<(u64, String)>,
+    toast_seq: u64,
 }
 
 fn label(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>, k: &Key) -> String {
@@ -208,6 +212,7 @@ fn view(s: &Session, ui: &Ui) -> View {
             .map(|j| (j.party, j.from, j.friend_of.map(|k| if k == me { "yours".to_owned() } else { label(&s.friends, None, &k) })))
             .collect(),
         notices: ui.notices.clone(),
+        toasts: ui.toasts.iter().cloned().collect(),
     }
 }
 
@@ -255,6 +260,16 @@ fn emote_notice(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>
     payload::emote_text(index).map(|t| format!("{} {t}", label(friends, statuses, from)))
 }
 
+/// Something for the notification overlay (SPEC §8: join requests to the
+/// leader, invites from friends, beacons from friends or the party).
+fn toast(ui: &mut Ui, text: String) {
+    ui.toast_seq += 1;
+    ui.toasts.push_back((ui.toast_seq, text));
+    while ui.toasts.len() > 8 {
+        ui.toasts.pop_front();
+    }
+}
+
 fn notice(ui: &mut Ui, text: String) {
     ui.notices.push_back(text);
     while ui.notices.len() > 6 {
@@ -279,7 +294,7 @@ async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_chann
     let Config { relay, name, visible, identity, data, friends_path, receive } = cfg;
     let mut s = Session::new(identity, &name, data.friends);
     s.blocked = data.blocked.into_iter().collect();
-    let mut ui = Ui { online: BTreeMap::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive, away: Away::Online, friend_status_sent: None, beacons: Vec::new() };
+    let mut ui = Ui { online: BTreeMap::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive, away: Away::Online, friend_status_sent: None, beacons: Vec::new(), toasts: VecDeque::new(), toast_seq: 0 };
     let mut delay = Duration::from_secs(2);
     loop {
         ui.link = Link::Connecting;
@@ -392,6 +407,7 @@ async fn session(
                         Event::LookupBlocked => notice(ui, "you blocked that person; unblock them on the SOCIAL page first".into()),
                         Event::JoinRequest { from, friend_of, .. } => {
                             let by = friend_of.map(|k| format!(" (friend of {})", if k == s.public().identity { "yours".into() } else { label(&s.friends, None, &k) })).unwrap_or_default();
+                            toast(ui, format!("#{} asks to join your party{by}", codes::tag(&from.identity)));
                             notice(ui, format!("#{} asks to join your party{by}", codes::tag(&from.identity)));
                         }
                         Event::JoinPending => notice(ui, "join request sent; waiting for the leader".into()),
@@ -400,6 +416,7 @@ async fn session(
                         Event::PartyGone(_) => notice(ui, "you are no longer in the party".into()),
                         Event::Beacon { from, kind, party } => {
                             if let Some(n) = beacon_notice(ui.receive, &s.friends, &from, kind) {
+                                toast(ui, n.clone());
                                 notice(ui, n);
                                 // A friend's beacon naming a party we are not in: ACCEPT asks to join it.
                                 if let Some(p) = party.filter(|p| !s.parties.contains_key(p) && s.friends.contains_key(&from)) {
@@ -409,7 +426,11 @@ async fn session(
                             }
                         }
                         Event::AskToJoin { from, .. } => notice(ui, format!("{} asks to join your party; the leader approves", label(&s.friends, None, &from))),
-                        Event::Invite { from, .. } => notice(ui, format!("{} invites you to a party (answer on the SOCIAL page within 10 minutes)", label(&s.friends, None, &from))),
+                        Event::Invite { from, .. } => {
+                            let who = label(&s.friends, None, &from);
+                            toast(ui, format!("{who} invites you to a party"));
+                            notice(ui, format!("{who} invites you to a party (answer on the SOCIAL page within 10 minutes)"));
+                        }
                         Event::Preset { party, from, index } => {
                             let st = s.parties.get(&party).and_then(|p| p.statuses.get(&from));
                             if let Some(n) = preset_notice(&s.friends, st, &from, index) {
@@ -567,6 +588,28 @@ mod tests {
         assert_eq!(preset_notice(&BTreeMap::new(), Some(&st), &k, 2), Some(format!("Ann #{tag}: Ready")));
         assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 0), Some(format!("#{tag}: On my way")));
         assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 999), None, "unknown index is dropped, not shown as a number");
+    }
+
+    #[test]
+    fn toasts_are_numbered_and_capped() {
+        let mut ui = Ui {
+            online: BTreeMap::new(),
+            notices: VecDeque::new(),
+            link: Link::Online,
+            last_status: None,
+            receive: BeaconReceive::default(),
+            away: Away::Online,
+            friend_status_sent: None,
+            beacons: Vec::new(),
+            toasts: VecDeque::new(),
+            toast_seq: 0,
+        };
+        for i in 0..10 {
+            toast(&mut ui, format!("t{i}"));
+        }
+        assert_eq!(ui.toasts.len(), 8);
+        assert_eq!(ui.toasts.back(), Some(&(10, "t9".to_owned())));
+        assert_eq!(ui.toasts.front().map(|t| t.0), Some(3));
     }
 
     #[test]
