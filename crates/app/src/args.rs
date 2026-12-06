@@ -8,6 +8,9 @@ pub const USAGE: &str = "usage: sc-cockpit [options]
   --corner POS           a panel in a corner: top-left, top-right, bottom-left, bottom-right
   --margin PX            gap from the edges in corner mode (default 0: flush, so the
                          pointer can go straight from the game onto the panel)
+  --game-dir DIR         the Star Citizen game folder (the one holding LIVE, PTU, ...) or one
+                         channel folder; overrides discovery and game_dir in
+                         ~/.config/sc-cockpit/settings.toml
   --endpoint URL         telemetry endpoint (default http://127.0.0.1:2942)
   --fields FILE          extra field-map TOML, added to the built-in one
   --list-monitors        print monitor connectors and exit
@@ -52,6 +55,7 @@ pub struct Args {
     pub placement: Placement,
     pub endpoint: String,
     pub fields: Option<PathBuf>,
+    pub game_dir: Option<PathBuf>,
     pub list_monitors: bool,
     pub list_buttons: bool,
     pub report: bool,
@@ -68,6 +72,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         placement: Placement::Fill,
         endpoint: sc_cockpit_core::telemetry::DEFAULT_ENDPOINT.to_owned(),
         fields: None,
+        game_dir: None,
         list_monitors: false,
         list_buttons: false,
         report: false,
@@ -92,6 +97,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--margin" => margin = val("--margin")?.parse().map_err(|_| "--margin needs a number".to_owned())?,
             "--endpoint" => a.endpoint = val("--endpoint")?,
             "--fields" => a.fields = Some(PathBuf::from(val("--fields")?)),
+            "--game-dir" => a.game_dir = Some(PathBuf::from(val("--game-dir")?)),
             "--list-monitors" => a.list_monitors = true,
             "--list-buttons" => a.list_buttons = true,
             "--telemetry" => {
@@ -145,5 +151,7 @@ mod tests {
         assert_eq!(p(&["--fill-binds", "undo"]).unwrap().fill, Some(FillCmd::Undo));
         assert!(p(&["--fill-binds"]).is_err());
         assert!(p(&["--report"]).unwrap().report);
+        assert_eq!(p(&["--game-dir", "/g/StarCitizen"]).unwrap().game_dir, Some(PathBuf::from("/g/StarCitizen")));
+        assert!(p(&["--game-dir"]).is_err());
     }
 }

@@ -11,6 +11,7 @@ mod binds;
 mod controls;
 mod fill_cmd;
 mod focus;
+mod install;
 mod lock;
 mod panel;
 mod report_cmd;
@@ -131,6 +132,7 @@ fn main() -> glib::ExitCode {
         println!("{}", args::USAGE);
         return glib::ExitCode::SUCCESS;
     }
+    install::init(args.game_dir.clone());
     if args.list_buttons {
         return binds::list();
     }

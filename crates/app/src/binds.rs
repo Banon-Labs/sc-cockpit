@@ -1,7 +1,5 @@
 //! Loading the player's binds and resolving the dashboard buttons.
 
-use std::path::PathBuf;
-
 use sc_cockpit_core::buttons::{self, ButtonList, Resolved, Trigger};
 use sc_cockpit_core::discovery::{self, Channel};
 use sc_cockpit_core::keybinds::{DefaultProfile, Rebind, parse_actionmaps};
@@ -11,9 +9,7 @@ pub const DEFAULT_PROFILE: &str = "Data\\Libs\\Config\\defaultProfile.xml";
 
 /// The channel to use: the running game's, else LIVE, else the first.
 pub fn channel() -> Result<Channel, String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let inst = discovery::find_install(discovery::config_home().as_deref(), home.as_deref())
-        .ok_or("Star Citizen install not found (looked in the LUG Helper settings and ~/Games/star-citizen)")?;
+    let inst = crate::install::install()?;
     let channels = inst.channels();
     let running = discovery::running_games(std::path::Path::new("/proc")).into_iter().find_map(|g| g.channel);
     let want = running.unwrap_or_else(|| "LIVE".into());

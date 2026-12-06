@@ -1,7 +1,7 @@
 //! Watches the install, the running game and its `Game.log`, and says in
 //! plain words what state the game is in (SPEC §3, §5).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use sc_cockpit_core::discovery::{self, Channel, Install};
@@ -15,12 +15,14 @@ pub struct Status {
     pub running: bool,
     pub session: Session,
     pub install_found: bool,
+    /// Why no install is in use, when that is known.
+    pub install_error: Option<String>,
 }
 
 /// One line for the dashboard header.
 pub fn describe(s: &Status) -> String {
     if !s.install_found {
-        return "Star Citizen install not found (looked in the LUG Helper settings and ~/Games/star-citizen)".into();
+        return s.install_error.clone().unwrap_or_else(|| discovery::NOT_FOUND.into());
     }
     let mut head = s.channel.clone().unwrap_or_else(|| "?".into());
     if let Some(v) = &s.version {
@@ -51,6 +53,7 @@ pub fn describe(s: &Status) -> String {
 
 struct Watch {
     install: Option<Install>,
+    install_error: Option<String>,
     install_checked: Option<Instant>,
     channel: Option<Channel>,
     tailer: Option<Tailer>,
@@ -59,13 +62,15 @@ struct Watch {
 
 impl Watch {
     fn new() -> Self {
-        Self { install: None, install_checked: None, channel: None, tailer: None, session: Session::default() }
+        Self { install: None, install_error: None, install_checked: None, channel: None, tailer: None, session: Session::default() }
     }
 
     fn tick(&mut self, proc_root: &Path) -> Status {
         if self.install.is_none() && self.install_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
-            let home = std::env::var_os("HOME").map(PathBuf::from);
-            self.install = discovery::find_install(discovery::config_home().as_deref(), home.as_deref());
+            match crate::install::install() {
+                Ok(i) => (self.install, self.install_error) = (Some(i), None),
+                Err(e) => (self.install, self.install_error) = (None, Some(e)),
+            }
             self.install_checked = Some(Instant::now());
         }
         let games = discovery::running_games(proc_root);
@@ -93,6 +98,7 @@ impl Watch {
             running,
             session: self.session.clone(),
             install_found: self.install.is_some(),
+            install_error: self.install_error.clone(),
         }
     }
 }
@@ -126,7 +132,7 @@ mod tests {
         let mut session = Session { startup_seen: startup, ..Session::default() };
         session.telemetry.env_enabled = env;
         session.telemetry.endpoints = if env { vec!["127.0.0.1:2942".into()] } else { vec![] };
-        Status { channel: Some("LIVE".into()), version: Some("4.10.201".into()), running, session, install_found: true }
+        Status { channel: Some("LIVE".into()), version: Some("4.10.201".into()), running, session, install_found: true, install_error: None }
     }
 
     #[test]
@@ -136,5 +142,7 @@ mod tests {
         assert!(describe(&st(true, true, false)).contains("WITHOUT telemetry"));
         assert_eq!(describe(&st(true, true, true)), "LIVE 4.10.201 · game running · telemetry on for this session");
         assert!(describe(&Status { install_found: false, ..st(false, false, false) }).contains("not found"));
+        let bad = Status { install_found: false, install_error: Some("game folder /x does not exist".into()), ..st(false, false, false) };
+        assert_eq!(describe(&bad), "game folder /x does not exist");
     }
 }

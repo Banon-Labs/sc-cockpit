@@ -1,8 +1,6 @@
 //! `--telemetry status|on|off`: the explicit user action that changes the
 //! launch script (SPEC §4).
 
-use std::path::PathBuf;
-
 use gtk::glib;
 use sc_cockpit_core::discovery;
 use sc_cockpit_core::launch::{self, Outcome, State};
@@ -18,10 +16,12 @@ fn describe(s: State) -> &'static str {
 }
 
 pub fn run(cmd: TelemetryCmd) -> glib::ExitCode {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let Some(inst) = discovery::find_install(discovery::config_home().as_deref(), home.as_deref()) else {
-        eprintln!("Star Citizen install not found (looked in the LUG Helper settings and ~/Games/star-citizen)");
-        return glib::ExitCode::FAILURE;
+    let inst = match crate::install::install() {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("{e}");
+            return glib::ExitCode::FAILURE;
+        }
     };
     let Some(script) = inst.launch_script() else {
         eprintln!("no LUG Helper launch script (sc-launch.sh) in the Wine prefix; set GRPC_CLIENT_SERVER_ENABLED=true in the game's launch environment by hand");

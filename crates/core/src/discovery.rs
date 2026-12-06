@@ -68,6 +68,45 @@ pub fn find_install(config_home: Option<&Path>, home: Option<&Path>) -> Option<I
     game_dir.is_dir().then_some(Install { prefix: Some(prefix), game_dir, found_by: FoundBy::LugDefault })
 }
 
+/// The Wine prefix of a game folder at the LUG Helper's default place under it
+/// (`<prefix>/drive_c/Program Files/Roberts Space Industries/StarCitizen`).
+fn prefix_of(game_dir: &Path) -> Option<PathBuf> {
+    let sub = Path::new(DEFAULT_GAME_SUBPATH);
+    if !game_dir.ends_with(sub) {
+        return None;
+    }
+    game_dir.ancestors().nth(sub.components().count()).map(Path::to_path_buf)
+}
+
+/// A folder the user named by hand: the `StarCitizen` folder that holds the
+/// channels, or one channel folder in it (it has a `build_manifest.id`).
+pub fn manual_install(dir: &Path) -> Result<Install, String> {
+    let game_dir = if dir.join("build_manifest.id").is_file() {
+        dir.parent().ok_or_else(|| format!("{}: a channel folder needs the game folder above it", dir.display()))?.to_path_buf()
+    } else {
+        dir.to_path_buf()
+    };
+    if !game_dir.is_dir() {
+        return Err(format!("game folder {} does not exist", game_dir.display()));
+    }
+    let inst = Install::manual(game_dir.clone(), prefix_of(&game_dir));
+    if inst.channels().is_empty() {
+        return Err(format!("{} holds no channel folders (LIVE, PTU, ... with a build_manifest.id)", game_dir.display()));
+    }
+    Ok(inst)
+}
+
+pub const NOT_FOUND: &str = "Star Citizen install not found (looked in the LUG Helper settings and ~/Games/star-citizen); name the game folder with --game-dir or game_dir in settings.toml";
+
+/// The user's folder when one is set (no fallback: a wrong folder is said so),
+/// else the LUG Helper's install.
+pub fn locate(manual: Option<&Path>, config_home: Option<&Path>, home: Option<&Path>) -> Result<Install, String> {
+    match manual {
+        Some(dir) => manual_install(dir),
+        None => find_install(config_home, home).ok_or_else(|| NOT_FOUND.to_owned()),
+    }
+}
+
 impl Install {
     pub fn manual(game_dir: PathBuf, prefix: Option<PathBuf>) -> Self {
         Self { prefix, game_dir, found_by: FoundBy::Manual }
@@ -221,6 +260,30 @@ mod tests {
         assert_eq!(find_install(Some(t.path()), Some(t.path())), None);
         fs::create_dir_all(t.path().join("Games/star-citizen").join(DEFAULT_GAME_SUBPATH)).unwrap();
         assert_eq!(find_install(None, Some(t.path())).unwrap().found_by, FoundBy::LugDefault);
+    }
+
+    #[test]
+    fn manual_folder_game_dir_or_channel() {
+        let t = tempfile::tempdir().unwrap();
+        let prefix = t.path().join("wine");
+        let game = prefix.join(DEFAULT_GAME_SUBPATH);
+        fs::create_dir_all(game.join("PTU")).unwrap();
+        fs::write(game.join("PTU/build_manifest.id"), "{}").unwrap();
+        let a = manual_install(&game).unwrap();
+        assert_eq!((a.game_dir.clone(), a.prefix.clone(), a.found_by), (game.clone(), Some(prefix.clone()), FoundBy::Manual));
+        // A channel folder names its game folder.
+        assert_eq!(manual_install(&game.join("PTU")).unwrap(), a);
+        // Elsewhere there is no prefix to infer.
+        let other = t.path().join("SC");
+        fs::create_dir_all(other.join("LIVE")).unwrap();
+        fs::write(other.join("LIVE/build_manifest.id"), "{}").unwrap();
+        assert_eq!(manual_install(&other).unwrap().prefix, None);
+        assert!(manual_install(&t.path().join("missing")).unwrap_err().contains("does not exist"));
+        assert!(manual_install(t.path()).unwrap_err().contains("no channel folders"));
+        // A manual folder wins over discovery and a bad one is not silently replaced.
+        assert_eq!(locate(Some(&other), None, Some(t.path())).unwrap().game_dir, other);
+        assert!(locate(Some(&t.path().join("missing")), None, None).is_err());
+        assert_eq!(locate(None, None, None).unwrap_err(), NOT_FOUND);
     }
 
     #[test]

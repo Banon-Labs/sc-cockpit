@@ -21,6 +21,7 @@ pub mod layout;
 pub mod p4k;
 pub mod report;
 pub mod session;
+pub mod settings;
 pub mod shipview;
 pub mod source;
 pub mod telemetry;
