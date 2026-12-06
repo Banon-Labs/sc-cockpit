@@ -84,10 +84,104 @@ pub struct Status {
     pub per_channel: Vec<ChannelTelemetry>,
 }
 
+/// Grace given to a game started with telemetry asked for, from the first
+/// time the dashboard sees it so, before an absent or silent server is called
+/// "this build sends no telemetry". The verified build registered its server
+/// about 4.4 s after the startup settings (SOURCES.md, the `<Startup
+/// Settings>` and `<GRPC Server>` sample); 60 s is a chosen margin, not a
+/// measured limit.
+pub const NO_TELEMETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// What the live check found, as far as the judgement needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feed {
+    Live,
+    /// Connecting or calling failed (e.g. connection refused).
+    NotReached,
+    /// Connected, but no frame came.
+    NoFrames,
+    /// Frames came, then the stream ended.
+    Ended,
+}
+
+impl From<&sc_cockpit_core::source::Mode> for Feed {
+    fn from(m: &sc_cockpit_core::source::Mode) -> Self {
+        use sc_cockpit_core::source::{Cause, Mode};
+        match m {
+            Mode::Live => Feed::Live,
+            Mode::Demo { cause: Cause::NotReached, .. } => Feed::NotReached,
+            Mode::Demo { cause: Cause::NoFrames, .. } => Feed::NoFrames,
+            Mode::Demo { cause: Cause::Ended, .. } => Feed::Ended,
+        }
+    }
+}
+
+/// Whether the running game sends telemetry (SPEC §5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    NotRunning,
+    Starting,
+    /// Started without `GRPC_CLIENT_SERVER_ENABLED=true`.
+    NotAskedFor,
+    Live,
+    /// Asked for, not there yet; still within the grace time.
+    Waiting,
+    /// Asked for, and after the grace time still no server or no frames.
+    BuildSendsNone(String),
+}
+
+/// Turns the status and the live check into a [`Verdict`], timing the grace.
+#[derive(Debug, Default)]
+pub struct Judge {
+    bad_since: Option<Instant>,
+}
+
+impl Judge {
+    pub fn judge(&mut self, s: &Status, feed: Feed, now: Instant) -> Verdict {
+        let sess = &s.session;
+        let v = if !s.running {
+            Verdict::NotRunning
+        } else if !sess.startup_seen {
+            Verdict::Starting
+        } else if !sess.telemetry.env_enabled {
+            Verdict::NotAskedFor
+        } else if feed == Feed::Live {
+            Verdict::Live
+        } else {
+            let since = *self.bad_since.get_or_insert(now);
+            if now.duration_since(since) < NO_TELEMETRY_AFTER {
+                return Verdict::Waiting;
+            }
+            let why = if sess.telemetry.endpoints.is_empty() {
+                "it was started with GRPC_CLIENT_SERVER_ENABLED=true but registered no telemetry server".to_owned()
+            } else {
+                let at = sess.telemetry.endpoints.join(", ");
+                match feed {
+                    Feed::NoFrames => format!("its telemetry server ({at}) takes the connection but sends nothing"),
+                    Feed::Ended => format!("its telemetry server ({at}) stopped sending"),
+                    _ => format!("its telemetry server ({at}) does not answer"),
+                }
+            };
+            return Verdict::BuildSendsNone(why);
+        };
+        self.bad_since = None;
+        v
+    }
+}
+
 /// The status for the dashboard header: the game's state, the channel note,
 /// then one line per channel.
 pub fn describe(s: &Status) -> String {
-    let mut out = describe_game(s);
+    describe_judged(s, None)
+}
+
+/// [`describe`], with the game's line from the verdict when it found that the
+/// running build sends no telemetry.
+pub fn describe_judged(s: &Status, v: Option<&Verdict>) -> String {
+    let mut out = match v {
+        Some(Verdict::BuildSendsNone(why)) if s.install_found => format!("{} · game running · this build sends no telemetry: {why}", head(s)),
+        _ => describe_game(s),
+    };
     if !s.install_found {
         return out;
     }
@@ -102,15 +196,20 @@ pub fn describe(s: &Status) -> String {
     out
 }
 
-fn describe_game(s: &Status) -> String {
-    if !s.install_found {
-        return s.install_error.clone().unwrap_or_else(|| discovery::NOT_FOUND.into());
-    }
+fn head(s: &Status) -> String {
     let mut head = s.channel.clone().unwrap_or_else(|| "?".into());
     if let Some(v) = &s.version {
         head.push(' ');
         head.push_str(v);
     }
+    head
+}
+
+fn describe_game(s: &Status) -> String {
+    if !s.install_found {
+        return s.install_error.clone().unwrap_or_else(|| discovery::NOT_FOUND.into());
+    }
+    let head = head(s);
     if !s.running {
         return format!("{head} · game not running");
     }
@@ -294,6 +393,41 @@ mod tests {
 <2026-12-04T19:00:43.338Z> [Notice] <Startup Settings> 7 settings set: [Team_OnlineTech]\r\n\
 <2026-12-04T19:00:43.338Z>    [Cmdline  ] --services-config-enabled=true\r\n\
 <2026-12-04T19:00:48.000Z> [Notice] <Next> x\r\n";
+
+    #[test]
+    fn no_telemetry_state_machine() {
+        let t0 = Instant::now();
+        let later = t0 + NO_TELEMETRY_AFTER;
+        let mut j = Judge::default();
+        assert_eq!(j.judge(&st(false, true, true), Feed::NotReached, t0), Verdict::NotRunning);
+        assert_eq!(j.judge(&st(true, false, false), Feed::NotReached, t0), Verdict::Starting);
+        assert_eq!(j.judge(&st(true, true, false), Feed::NotReached, later), Verdict::NotAskedFor);
+
+        // Asked for, server registered, but refused: waits out the grace, then says so.
+        let on = st(true, true, true);
+        assert_eq!(j.judge(&on, Feed::NotReached, t0), Verdict::Waiting);
+        assert_eq!(j.judge(&on, Feed::NotReached, later - Duration::from_secs(1)), Verdict::Waiting);
+        let v = j.judge(&on, Feed::NotReached, later);
+        assert_eq!(v, Verdict::BuildSendsNone("its telemetry server (127.0.0.1:2942) does not answer".into()));
+        assert!(describe_judged(&on, Some(&v)).starts_with("LIVE 4.10.201 · game running · this build sends no telemetry: its telemetry server"));
+        assert!(matches!(j.judge(&on, Feed::NoFrames, later), Verdict::BuildSendsNone(w) if w.contains("sends nothing")));
+
+        // Frames arrive: live, and the grace starts again afterwards.
+        assert_eq!(j.judge(&on, Feed::Live, later), Verdict::Live);
+        assert_eq!(j.judge(&on, Feed::Ended, later), Verdict::Waiting);
+
+        // No server registered at all, whatever the live check says.
+        let mut none = st(true, true, true);
+        none.session.telemetry.endpoints.clear();
+        let mut j = Judge::default();
+        assert_eq!(j.judge(&none, Feed::NotReached, t0), Verdict::Waiting);
+        assert!(matches!(j.judge(&none, Feed::NotReached, later), Verdict::BuildSendsNone(w) if w.contains("registered no telemetry server")));
+        // The game closes: the clock resets.
+        assert_eq!(j.judge(&st(false, true, true), Feed::NotReached, later), Verdict::NotRunning);
+        assert_eq!(j.judge(&none, Feed::NotReached, later), Verdict::Waiting);
+        // Without a verdict the old wording stays.
+        assert_eq!(describe_judged(&none, Some(&Verdict::Waiting)), "LIVE 4.10.201 · game running · telemetry on for this session (server not registered yet)");
+    }
 
     #[test]
     fn channel_lines() {

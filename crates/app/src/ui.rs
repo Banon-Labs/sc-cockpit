@@ -248,6 +248,11 @@ pub struct Dashboard {
     /// Channels in the install, and the one whose keybinds the buttons have.
     channels: RefCell<Vec<String>>,
     catalog_for: RefCell<Option<String>>,
+    /// The last game status, the live check, and what they add up to (SPEC §5).
+    last_status: RefCell<Option<crate::status::Status>>,
+    feed: Cell<crate::status::Feed>,
+    judge: RefCell<crate::status::Judge>,
+    verdict: RefCell<crate::status::Verdict>,
     switcher: RefCell<Option<Switcher>>,
     started: Instant,
     shown: Cell<Option<Context>>,
@@ -446,6 +451,10 @@ impl Dashboard {
             channel_btn,
             channels: RefCell::new(Vec::new()),
             catalog_for: RefCell::new(None),
+            last_status: RefCell::new(None),
+            feed: Cell::new(crate::status::Feed::NotReached),
+            judge: RefCell::new(crate::status::Judge::default()),
+            verdict: RefCell::new(crate::status::Verdict::NotRunning),
             switcher: RefCell::new(None),
             started: Instant::now(),
             shown: Cell::new(None),
@@ -518,7 +527,8 @@ impl Dashboard {
     }
 
     pub fn show_status(self: &Rc<Self>, s: &crate::status::Status) {
-        self.status.set_text(&crate::status::describe(s));
+        *self.last_status.borrow_mut() = Some(s.clone());
+        self.rejudge(true);
         self.game_running.set(s.running);
         *self.channels.borrow_mut() = s.channels.clone();
         self.channel_btn.set_sensitive(s.channels.len() > 1);
@@ -531,6 +541,24 @@ impl Dashboard {
         }
         if s.in_use != *self.catalog_for.borrow() {
             self.load_catalog(s.in_use.clone());
+        }
+    }
+
+    /// Judge again whether the running game sends telemetry; rewrite the
+    /// status when the verdict or the status changed.
+    fn rejudge(&self, status_changed: bool) {
+        let guard = self.last_status.borrow();
+        let Some(s) = guard.as_ref() else { return };
+        let v = self.judge.borrow_mut().judge(s, self.feed.get(), Instant::now());
+        let changed = *self.verdict.borrow() != v;
+        if changed {
+            if let crate::status::Verdict::BuildSendsNone(why) = &v {
+                eprintln!("telemetry: this build sends no telemetry: {why}");
+            }
+            *self.verdict.borrow_mut() = v.clone();
+        }
+        if changed || status_changed {
+            self.status.set_text(&crate::status::describe_judged(s, Some(&v)));
         }
     }
 
@@ -647,8 +675,10 @@ impl Dashboard {
         }
         let check = match &u.mode {
             Mode::Live => "live check: receiving telemetry frames".to_owned(),
-            Mode::Demo { reason } => format!("live check: {reason}"),
+            Mode::Demo { reason, .. } => format!("live check: {reason}"),
         };
+        self.feed.set(crate::status::Feed::from(&u.mode));
+        self.rejudge(false);
         if self.live_check.text() != check {
             self.live_check.set_text(&check);
         }
@@ -663,11 +693,16 @@ impl Dashboard {
                 self.badge.set_text("NO TELEMETRY");
                 self.badge.remove_css_class("live");
                 self.badge.add_css_class("demo");
-                self.reason.set_text("the game is running without telemetry, so there is nothing to show; buttons still work");
+                let why = match &*self.verdict.borrow() {
+                    crate::status::Verdict::BuildSendsNone(w) => format!("this build sends no telemetry: {w}; buttons still work"),
+                    crate::status::Verdict::NotAskedFor => "the game was started without telemetry, so there is nothing to show; buttons still work".to_owned(),
+                    _ => "waiting for the game's telemetry; buttons still work".to_owned(),
+                };
+                self.reason.set_text(&why);
                 self.show_no_data();
                 return;
             }
-            Mode::Demo { reason } => {
+            Mode::Demo { reason, .. } => {
                 self.badge.set_text("DEMO");
                 self.badge.remove_css_class("live");
                 self.badge.add_css_class("demo");
