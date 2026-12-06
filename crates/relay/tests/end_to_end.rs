@@ -31,7 +31,7 @@ async fn login(url: &str, id: &Identity) -> Ws {
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     let ServerMsg::Challenge { nonce } = recv(&mut ws).await else { panic!("no challenge") };
     send(&mut ws, &ClientMsg::Hello { public: id.public(), sig: id.sign_hello(&nonce), visible: true }).await;
-    assert_eq!(recv(&mut ws).await, ServerMsg::Welcome);
+    assert_eq!(recv(&mut ws).await, ServerMsg::Welcome { parties: vec![] });
     ws
 }
 
@@ -96,7 +96,7 @@ async fn friends_and_party_end_to_end() {
     let got: PartyMsg = postcard::from_bytes(&seal::open(&party_key, &seal::party_aad(&party, epoch, &from), &blob).unwrap()).unwrap();
     assert_eq!(got, status);
 
-    // Bob drops off: Alice is told, and the party shrinks to her.
+    // Bob drops off: Alice is told he is offline; he stays a member for two minutes.
     drop(b);
-    assert!(matches!(recv(&mut a).await, ServerMsg::Members { members, .. } if members.len() == 1));
+    assert!(matches!(recv(&mut a).await, ServerMsg::Members { members, offline, .. } if members.len() == 2 && offline == vec![bob.public().identity]));
 }

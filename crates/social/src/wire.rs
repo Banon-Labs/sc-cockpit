@@ -32,7 +32,10 @@ pub enum ClientMsg {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServerMsg {
     Challenge { nonce: [u8; 32] },
-    Welcome,
+    /// `parties`: the parties this identity is still in, held for it since
+    /// a disconnect less than two minutes ago. Any other party the client
+    /// remembers is gone.
+    Welcome { parties: Vec<PartyId> },
     Refused { reason: String },
     Found { public: Public },
     NotFound,
@@ -45,7 +48,9 @@ pub enum ServerMsg {
     JoinRequest { party: PartyId, from: Public },
     Declined { party: PartyId },
     /// Sent to every member after any change; `members` includes the leader.
-    Members { party: PartyId, leader: Key, members: Vec<Public>, code: Option<String> },
+    /// `offline`: members whose connection dropped; they are removed if not
+    /// back within two minutes.
+    Members { party: PartyId, leader: Key, members: Vec<Public>, code: Option<String>, offline: Vec<Key> },
     /// This install is no longer in the party (left, removed, or it ended).
     PartyGone { party: PartyId },
     FromParty { party: PartyId, from: Key, epoch: u32, blob: Vec<u8> },

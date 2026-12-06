@@ -5,15 +5,15 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gtk::glib;
 use gtk::prelude::*;
 use sc_cockpit_social::identity::Identity;
-use sc_cockpit_social::payload::{BeaconKind, MemberStatus, PRESETS};
+use sc_cockpit_social::payload::{Away, BeaconKind, MemberStatus, PRESETS};
 
 use crate::social_cfg::{self, SocialSettings};
-use crate::social_net::{self, Cmd, Link, View};
+use crate::social_net::{self, Cmd, Link, Presence, View};
 use crate::textfield::TextField;
 
 const BEACONS: &[(BeaconKind, &str)] = &[(BeaconKind::Medical, "Medical"), (BeaconKind::Reinforcements, "Reinforcements"), (BeaconKind::Mining, "Mining"), (BeaconKind::Fuel, "Fuel")];
@@ -34,6 +34,10 @@ pub struct Social {
     server: RefCell<Option<String>>,
     /// Whose org tag the org field sets: a friend, or `None` for the user's own.
     org_target: RefCell<Option<sc_cockpit_social::Key>>,
+    game_running: Cell<bool>,
+    /// The last click or pointer movement on the dashboard.
+    last_input: Cell<Instant>,
+    away: Cell<Away>,
     me: RefCell<std::rc::Weak<Social>>,
     /// Built once: their text survives re-rendering.
     fields: RefCell<Vec<Rc<TextField>>>,
@@ -52,6 +56,23 @@ fn button(text: &str) -> gtk::Button {
     b.add_css_class("hdr-btn");
     b.set_focus_on_click(false);
     b
+}
+
+/// Away after this long without input on the dashboard while the game is closed.
+pub const AWAY_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// SPEC §8: away = game closed and app idle for 5 minutes.
+pub fn away_state(game_running: bool, idle: Duration) -> Away {
+    if !game_running && idle >= AWAY_AFTER { Away::Away } else { Away::Online }
+}
+
+/// The marker before a party member's name.
+fn presence_mark(p: Presence) -> &'static str {
+    match p {
+        Presence::Online => "● ",
+        Presence::Away => "◐ away · ",
+        Presence::Offline => "○ offline (removed after 2 min) · ",
+    }
 }
 
 /// " [ORG]" for a non-empty local org tag.
@@ -130,6 +151,9 @@ impl Social {
             last_status: Cell::new(None),
             server: RefCell::new(None),
             org_target: RefCell::new(None),
+            game_running: Cell::new(false),
+            last_input: Cell::new(Instant::now()),
+            away: Cell::new(Away::Online),
             me: RefCell::new(std::rc::Weak::new()),
             fields: RefCell::new(Vec::new()),
         });
@@ -139,6 +163,14 @@ impl Social {
             s.connect();
         }
         s.render();
+        let w = Rc::downgrade(&s);
+        glib::timeout_add_seconds_local(15, move || match w.upgrade() {
+            Some(s) => {
+                s.check_away();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
         s
     }
 
@@ -234,6 +266,7 @@ impl Social {
         let st = self.settings.borrow().clone();
         let (tx, rx) = social_net::start(social_net::Config { relay, name: st.name.clone(), visible: !st.appear_offline, identity, data, friends_path, receive: st.receive });
         *self.cmd.borrow_mut() = Some(tx);
+        self.send(Cmd::Away(self.away.get()));
         *self.note.borrow_mut() = note;
         let w = self.weak();
         glib::spawn_future_local(async move {
@@ -297,6 +330,23 @@ impl Social {
     /// server (shard) it joined.
     pub fn game(&self, running: bool, server: Option<String>) {
         *self.server.borrow_mut() = server.filter(|_| running);
+        self.game_running.set(running);
+        self.check_away();
+    }
+
+    /// The user touched the dashboard (click or pointer movement).
+    pub fn activity(&self) {
+        self.last_input.set(Instant::now());
+        if self.away.get() == Away::Away {
+            self.check_away();
+        }
+    }
+
+    fn check_away(&self) {
+        let a = away_state(self.game_running.get(), self.last_input.get().elapsed());
+        if self.away.replace(a) != a {
+            self.send(Cmd::Away(a));
+        }
     }
 
     fn toggle(&self, text: &str, on: bool, tip: &str, set: impl Fn(&mut SocialSettings) + 'static) -> gtk::Button {
@@ -383,7 +433,7 @@ impl Social {
             Some(p) => {
                 for m in p.members.iter().filter(|m| !m.me) {
                     let st = m.status.as_ref().map(status_line).unwrap_or_else(|| "no status yet".into());
-                    b.append(&label(&format!("{}{}: {st}", m.label, if m.leader { " (lead)" } else { "" }), "btn-label"));
+                    b.append(&label(&format!("{}{}{}: {st}", presence_mark(m.presence), m.label, if m.leader { " (lead)" } else { "" }), "btn-label"));
                 }
                 if p.members.len() == 1 {
                     b.append(&label("your party is empty so far", "tile-note"));
@@ -464,7 +514,7 @@ impl Social {
                 for m in &p.members {
                     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                     let st = if m.me { String::new() } else { m.status.as_ref().map(status_line).unwrap_or_else(|| "no status yet".into()) };
-                    let l = label(&format!("{}{}  {st}", if m.me { format!("you{}", org_suffix(&self.settings.borrow().org)) } else { m.label.clone() }, if m.leader { " (lead)" } else { "" }), "btn-label");
+                    let l = label(&format!("{}{}{}  {st}", if m.me { "" } else { presence_mark(m.presence) }, if m.me { format!("you{}", org_suffix(&self.settings.borrow().org)) } else { m.label.clone() }, if m.leader { " (lead)" } else { "" }), "btn-label");
                     l.set_hexpand(true);
                     row.append(&l);
                     if p.i_lead && !m.me {
@@ -583,6 +633,14 @@ impl Social {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn away_needs_the_game_closed_and_five_idle_minutes() {
+        let min = |m: u64| Duration::from_secs(60 * m);
+        assert_eq!(away_state(false, min(4)), Away::Online);
+        assert_eq!(away_state(false, min(5)), Away::Away);
+        assert_eq!(away_state(true, min(60)), Away::Online, "the game running is not away");
+    }
 
     #[test]
     fn speed_and_server_go_out_and_show() {

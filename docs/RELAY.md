@@ -47,7 +47,9 @@ client side and the shared types, `crates/relay` the server.
    identity key's signature over `"sc-cockpit relay v1" || nonce || sealing`.
    `visible = false` is "appear offline": the relay answers presence queries
    for this key with offline and does not resolve its friend code.
-3. Server replies `Welcome` or `Refused { reason }` and closes.
+3. Server replies `Welcome { parties }` or `Refused { reason }` and closes.
+   `parties` lists the parties still held for this identity (see "Offline
+   members"); the client drops any other party it remembers.
 
 One connection per identity: a second `Hello` with the same key replaces the
 first.
@@ -106,6 +108,22 @@ first.
   epoch: status, presets, emotes, beacons.
 - `SetOpen { party, open }` (leader only): private mode on or off; turning it
   on drops the code.
+
+### Offline members (SPEC SS8: online, away, offline)
+
+- When a member's connection drops, the relay keeps it in its parties for
+  2 minutes and tells the others: `Members` carries `offline`, the members
+  with no contact. Party messages are not forwarded to them meanwhile.
+- If it reconnects within the 2 minutes, `Welcome { parties }` names those
+  parties and every member gets a fresh `Members`. The leader's app re-sends
+  the current party key to a member coming back, in case the key rolled
+  while it was gone.
+- After 2 minutes the relay removes it as if it had left (the leader rolls
+  the key). A party whose members are all offline ends when the last one
+  expires. When the leader leaves, the longest-standing connected member
+  leads.
+- Away (game closed and the app idle for 5 minutes) is not relay state: it
+  travels sealed in each member's status (`MemberStatus.away`).
 
 ## Sealing
 

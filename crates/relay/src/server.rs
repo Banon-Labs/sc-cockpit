@@ -113,6 +113,17 @@ pub fn tls_acceptor(cert: &std::path::Path, key: &std::path::Path) -> Result<tok
 pub async fn serve_with(listener: TcpListener, tls: Option<tokio_rustls::TlsAcceptor>) -> std::io::Result<()> {
     let state: Shared = Arc::default();
     let ids = Arc::new(AtomicU64::new(1));
+    // Members offline past the grace period leave their parties.
+    let ticker = state.clone();
+    tokio::spawn(async move {
+        let mut beat = tokio::time::interval(std::time::Duration::from_secs(5));
+        loop {
+            beat.tick().await;
+            let mut s = ticker.lock().expect("state lock");
+            let out = s.hub.tick(Instant::now());
+            s.deliver(out);
+        }
+    });
     loop {
         let (stream, _addr) = listener.accept().await?;
         let (state, id, tls) = (state.clone(), ids.fetch_add(1, Ordering::Relaxed), tls.clone());
@@ -189,7 +200,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, state: Shared,
     if s.routes.get(&me).is_some_and(|(rid, _)| *rid == id) {
         s.routes.remove(&me);
     }
-    let out = s.hub.disconnect(id, me);
+    let out = s.hub.disconnect(id, me, Instant::now());
     s.deliver(out);
     result
 }

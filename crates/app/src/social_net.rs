@@ -1,8 +1,8 @@
 //! The relay connection (`ws://` or `wss://`, certificates checked against the
 //! system store): a tokio thread that runs the client session against
 //! the relay, takes commands from the UI and sends back snapshots of what to
-//! show. Reconnects with a growing delay. Parties do not survive a reconnect
-//! (the relay keeps nothing), friends do (stored locally).
+//! show. Reconnects with a growing delay. The relay holds parties for two
+//! minutes after a drop, so a quick reconnect keeps them; friends are stored locally.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use sc_cockpit_social::client::{Event, Friend, Session};
 use sc_cockpit_social::codes;
 use sc_cockpit_social::identity::{Identity, Public};
-use sc_cockpit_social::payload::{self, BeaconKind, Direct, MemberStatus, PartyMsg};
+use sc_cockpit_social::payload::{self, Away, BeaconKind, Direct, MemberStatus, PartyMsg};
 use sc_cockpit_social::wire::{self, ClientMsg, ServerMsg};
 use sc_cockpit_social::{Key, PartyId};
 use tokio_tungstenite::tungstenite::Message;
@@ -38,6 +38,8 @@ pub enum Cmd {
     Leave(PartyId),
     SetOpen(PartyId, bool),
     Status(MemberStatus),
+    /// Away (game closed and the app idle 5 minutes) or back online.
+    Away(Away),
     Preset(PartyId, u16),
     Emote(PartyId, u16),
     Beacon(BeaconKind),
@@ -62,6 +64,7 @@ pub struct MemberView {
     pub leader: bool,
     pub me: bool,
     pub status: Option<MemberStatus>,
+    pub presence: Presence,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +115,7 @@ struct Ui {
     link: Link,
     last_status: Option<MemberStatus>,
     receive: BeaconReceive,
+    away: Away,
 }
 
 fn label(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>, k: &Key) -> String {
@@ -145,6 +149,7 @@ fn view(s: &Session, ui: &Ui) -> View {
                     leader: p.leader == Some(m.identity),
                     me: m.identity == me,
                     status: p.statuses.get(&m.identity).cloned(),
+                    presence: presence(p.offline.contains(&m.identity), p.statuses.get(&m.identity)),
                 })
                 .collect(),
         })
@@ -165,6 +170,24 @@ fn view(s: &Session, ui: &Ui) -> View {
         parties,
         join_requests: ui.join_requests.clone(),
         notices: ui.notices.clone(),
+    }
+}
+
+/// A member's state as SPEC §8 names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    Online,
+    /// Game closed and app idle for 5 minutes.
+    Away,
+    /// No contact; removed after 2 minutes.
+    Offline,
+}
+
+fn presence(offline: bool, st: Option<&MemberStatus>) -> Presence {
+    match (offline, st.and_then(|s| s.away)) {
+        (true, _) => Presence::Offline,
+        (false, Some(Away::Away)) => Presence::Away,
+        _ => Presence::Online,
     }
 }
 
@@ -218,7 +241,7 @@ async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_chann
     let Config { relay, name, visible, identity, data, friends_path, receive } = cfg;
     let mut s = Session::new(identity, &name, data.friends);
     s.blocked = data.blocked.into_iter().collect();
-    let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive };
+    let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive, away: Away::Online };
     let mut delay = Duration::from_secs(2);
     loop {
         ui.link = Link::Connecting;
@@ -227,8 +250,8 @@ async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_chann
         if cmds.is_closed() {
             return;
         }
-        // The relay forgets parties and presence on disconnect.
-        s.parties.clear();
+        // Presence and pending join requests are forgotten on disconnect.
+        // Parties are kept: the relay holds them for two minutes (Welcome says which).
         ui.online.clear();
         ui.join_requests.clear();
         let reason = match result {
@@ -408,7 +431,19 @@ async fn session(
                     Cmd::Remove(p, k) => out.push(ClientMsg::Remove { party: p, member: k, block: true }),
                     Cmd::Leave(p) => out.push(ClientMsg::Leave { party: p }),
                     Cmd::SetOpen(p, open) => out.push(ClientMsg::SetOpen { party: p, open }),
-                    Cmd::Status(st) => {
+                    Cmd::Away(a) => {
+                        if ui.away != a {
+                            ui.away = a;
+                            // Tell the party at once; telemetry may have stopped with the game.
+                            let st = MemberStatus { away: Some(a), ..ui.last_status.clone().unwrap_or_default() };
+                            for p in s.parties.keys().copied().collect::<Vec<_>>() {
+                                out.extend(s.to_party(&p, &PartyMsg::Status(st.clone())));
+                            }
+                            ui.last_status = Some(st);
+                        }
+                    }
+                    Cmd::Status(mut st) => {
+                        st.away = Some(ui.away);
                         if ui.last_status.as_ref() != Some(&st) {
                             for p in s.parties.keys().copied().collect::<Vec<_>>() {
                                 out.extend(s.to_party(&p, &PartyMsg::Status(st.clone())));
@@ -464,6 +499,15 @@ mod tests {
         assert_eq!(preset_notice(&BTreeMap::new(), Some(&st), &k, 2), Some(format!("Ann #{tag}: Ready")));
         assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 0), Some(format!("#{tag}: On my way")));
         assert_eq!(preset_notice(&BTreeMap::new(), None, &k, 999), None, "unknown index is dropped, not shown as a number");
+    }
+
+    #[test]
+    fn member_presence() {
+        let away = MemberStatus { away: Some(Away::Away), ..Default::default() };
+        assert_eq!(presence(false, None), Presence::Online);
+        assert_eq!(presence(false, Some(&away)), Presence::Away);
+        assert_eq!(presence(true, Some(&away)), Presence::Offline, "no contact wins");
+        assert_eq!(presence(false, Some(&MemberStatus { away: Some(Away::Online), ..Default::default() })), Presence::Online);
     }
 
     #[test]

@@ -47,6 +47,8 @@ pub struct PartyState {
     /// Epoch -> key; the newest two are kept.
     keys: BTreeMap<u32, SecretKey>,
     pub statuses: BTreeMap<Key, MemberStatus>,
+    /// Members the relay has lost contact with; removed after two minutes.
+    pub offline: BTreeSet<Key>,
 }
 
 impl PartyState {
@@ -316,7 +318,14 @@ impl Session {
         let (mut msgs, mut evs) = (Vec::new(), Vec::new());
         match m {
             ServerMsg::Challenge { .. } => {}
-            ServerMsg::Welcome => {
+            ServerMsg::Welcome { parties } => {
+                // Parties held for us across a reconnect stay (keys and all);
+                // the relay has let go of any other.
+                let gone: Vec<PartyId> = self.parties.keys().filter(|p| !parties.contains(p)).copied().collect();
+                for p in gone {
+                    self.parties.remove(&p);
+                    evs.push(Event::PartyGone(p));
+                }
                 msgs.push(self.watch());
                 evs.push(Event::Welcome);
             }
@@ -413,14 +422,18 @@ impl Session {
                 }
             }
             ServerMsg::Declined { party } => evs.push(Event::Declined(party)),
-            ServerMsg::Members { party, leader, members, code } => {
+            ServerMsg::Members { party, leader, members, code, offline } => {
                 let was_leader = self.is_leader(&party);
                 let p = self.parties.entry(party).or_default();
                 let before: BTreeSet<Key> = p.members.iter().map(|m| m.identity).collect();
                 let after: BTreeSet<Key> = members.iter().map(|m| m.identity).collect();
+                let offline: BTreeSet<Key> = offline.into_iter().collect();
+                // Back in contact: they may have missed a key roll while away.
+                let returned: BTreeSet<Key> = p.offline.difference(&offline).filter(|k| after.contains(*k)).copied().collect();
                 p.leader = Some(leader);
                 p.members = members;
                 p.code = code;
+                p.offline = offline;
                 p.statuses.retain(|k, _| after.contains(k));
                 let leader_now = leader == me;
                 if leader_now && was_leader {
@@ -431,7 +444,7 @@ impl Session {
                         let p = &self.parties[&party];
                         if let Some(epoch) = p.epoch() {
                             let key = p.keys[&epoch].clone();
-                            let newcomers: Vec<Public> = p.members.iter().filter(|m| !before.contains(&m.identity)).copied().collect();
+                            let newcomers: Vec<Public> = p.members.iter().filter(|m| !before.contains(&m.identity) || returned.contains(&m.identity)).copied().collect();
                             msgs.extend(newcomers.iter().filter_map(|m| self.direct(m, &Direct::PartyKey { party, epoch, key: key.clone() })));
                         }
                     }

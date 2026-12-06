@@ -222,3 +222,46 @@ fn local_block_hides_and_drops_the_friendship() {
     n.s.get_mut(&a).unwrap().unblock(&b);
     n.befriend(a, b);
 }
+
+#[test]
+fn a_short_drop_keeps_the_party_and_the_key_catches_up() {
+    let mut n = Net::new();
+    let (a, b, c) = (n.add("Ann"), n.add("Ben"), n.add("Cal"));
+    let party = n.party(a, true);
+    let code = n.s[&a].parties[&party].code.clone().unwrap();
+    for who in [b, c] {
+        n.send(who, ClientMsg::JoinByCode { code: code.clone() });
+        n.send(a, ClientMsg::Admit { party, member: who });
+    }
+    // Ben's connection drops: the others see him offline, still a member.
+    let now = n.now;
+    let out = n.hub.disconnect(2, b, now);
+    n.route(out);
+    assert_eq!(n.s[&a].parties[&party].offline.iter().copied().collect::<Vec<_>>(), vec![b]);
+    // While he is away Ann removes Cal: the key rolls, and Ben cannot get it yet.
+    n.send(a, ClientMsg::Remove { party, member: c, block: false });
+    assert_eq!(n.s[&a].parties[&party].epoch(), Some(2));
+    assert_eq!(n.s[&b].parties[&party].epoch(), Some(1));
+    // Ben is back within two minutes: same party, and the leader re-sends the key.
+    let pub_b = n.s[&b].public();
+    let (out, _) = n.hub.connect(100, pub_b, true, now + Duration::from_secs(30));
+    n.route(out);
+    assert!(n.s[&b].parties.contains_key(&party), "kept across the reconnect");
+    assert!(n.s[&a].parties[&party].offline.is_empty());
+    assert_eq!(n.s[&b].parties[&party].epoch(), Some(2));
+    let m = n.s[&a].to_party(&party, &PartyMsg::Preset(0)).unwrap();
+    n.take(b);
+    n.send(a, m);
+    assert!(n.take(b).iter().any(|e| matches!(e, Event::Preset { index: 0, .. })));
+
+    // A drop past two minutes: the relay lets go, and the client forgets the party.
+    let out = n.hub.disconnect(100, b, n.now);
+    n.route(out);
+    let out = n.hub.tick(n.now + Duration::from_secs(121));
+    n.route(out);
+    assert_eq!(n.s[&a].parties[&party].members.len(), 1);
+    let (out, _) = n.hub.connect(101, pub_b, true, n.now + Duration::from_secs(122));
+    n.route(out);
+    assert!(!n.s[&b].parties.contains_key(&party));
+    assert!(n.take(b).contains(&Event::PartyGone(party)));
+}

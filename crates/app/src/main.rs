@@ -216,6 +216,17 @@ fn main() -> glib::ExitCode {
         });
         let social = social::Social::new(args.relay.clone());
         let dash = ui::Dashboard::new(shell, map.clone(), placement_note, buttons, social.clone());
+        // Input on the dashboard keeps the player from counting as away (SPEC §8).
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let s = social.clone();
+        click.connect_pressed(move |_, _, _, _| s.activity());
+        window.add_controller(click);
+        let motion = gtk::EventControllerMotion::new();
+        let s = social.clone();
+        motion.connect_motion(move |_, _, _| s.activity());
+        window.add_controller(motion);
         window.set_child(Some(dash.root()));
         // Popped-out panels are windows of the app too; closing the dashboard ends it.
         let a = app.clone();
