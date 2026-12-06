@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use sc_cockpit_relay::hub::Hub;
-use sc_cockpit_social::client::{Event, Session};
+use sc_cockpit_social::client::{Event, FriendStatus, Session};
 use sc_cockpit_social::codes;
 use sc_cockpit_social::identity::Identity;
-use sc_cockpit_social::payload::{MemberStatus, PartyMsg};
+use sc_cockpit_social::payload::{Away, Direct, MemberStatus, PartyMsg};
 use sc_cockpit_social::wire::ClientMsg;
 use sc_cockpit_social::{Key, PartyId};
 
@@ -264,4 +264,31 @@ fn a_short_drop_keeps_the_party_and_the_key_catches_up() {
     n.route(out);
     assert!(!n.s[&b].parties.contains_key(&party));
     assert!(n.take(b).contains(&Event::PartyGone(party)));
+}
+
+#[test]
+fn friends_see_status_and_join_an_open_party_in_one_step() {
+    let mut n = Net::new();
+    let (a, b) = (n.add("Ann"), n.add("Ben"));
+    n.befriend(a, b);
+    let party = n.party(a, true);
+    // Ann tells Ben where she is.
+    let st = n.s[&a].my_status(Away::Online);
+    assert_eq!(st, Direct::Status { away: Away::Online, party: Some(party), open: true });
+    let m = n.s[&a].to_friend(&b, &st).unwrap();
+    n.take(b);
+    n.send(a, m);
+    assert!(n.take(b).contains(&Event::FriendStatus { from: a }));
+    assert_eq!(n.s[&b].friend_status[&a], FriendStatus { away: Away::Online, party: Some(party), open: true });
+    // One step: JOIN sends a request the leader still approves.
+    let msgs = n.s[&b].join_friend(&a);
+    assert_eq!(msgs, vec![ClientMsg::JoinById { party }]);
+    n.sends(b, msgs);
+    assert!(n.take(a).iter().any(|e| matches!(e, Event::JoinRequest { from, .. } if from.identity == b)));
+    assert!(!n.s[&b].parties.contains_key(&party), "not in before the leader admits");
+    assert!(n.take(b).contains(&Event::JoinPending));
+    // The same status again is no event.
+    let m = n.s[&a].to_friend(&b, &n.s[&a].my_status(Away::Online)).unwrap();
+    n.send(a, m);
+    assert!(n.take(b).is_empty());
 }

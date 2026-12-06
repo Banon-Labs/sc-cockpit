@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::identity::{Identity, Public};
-use crate::payload::{BeaconKind, Direct, MemberStatus, PartyMsg, clean_name};
+use crate::payload::{Away, BeaconKind, Direct, MemberStatus, PartyMsg, clean_name};
 use crate::seal::{self, SecretKey};
 use crate::wire::{ClientMsg, ServerMsg};
 use crate::{Key, PartyId};
@@ -79,7 +79,10 @@ pub enum Event {
     /// The code belongs to someone this install blocked; nothing was sent.
     LookupBlocked,
     Presence { identity: Key, online: bool },
-    FriendStatus { from: Key, status: Direct },
+    /// A friend's status changed (see `Session::friend_status`).
+    FriendStatus { from: Key },
+    /// A friend asks to join our party (`Direct::AskToJoin`).
+    AskToJoin { from: Key, party: PartyId },
     Invite { from: Key, party: PartyId, code: Option<String>, expires_s: u32 },
     Beacon { from: Key, party: Option<PartyId>, kind: BeaconKind },
     PartyCreated(PartyId),
@@ -95,6 +98,14 @@ pub enum Event {
     Undelivered(Key),
     Limited,
     Denied,
+}
+
+/// What a friend last told us about themselves (`Direct::Status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FriendStatus {
+    pub away: Away,
+    pub party: Option<PartyId>,
+    pub open: bool,
 }
 
 /// Longest an invite is honoured, whatever the sender asked for (SPEC §8:
@@ -123,6 +134,8 @@ pub struct Session {
     /// Blocked locally (SPEC §8): nothing from them is shown, no friendship,
     /// and as leader their join requests are declined unseen.
     pub blocked: BTreeSet<Key>,
+    /// Friends' last `Status`, while they are online.
+    pub friend_status: BTreeMap<Key, FriendStatus>,
     pub friends: BTreeMap<Key, Friend>,
     /// Friend requests received and not yet answered.
     pub requests: BTreeMap<Key, Public>,
@@ -144,6 +157,7 @@ impl Session {
             invites: Vec::new(),
             offered: BTreeMap::new(),
             blocked: BTreeSet::new(),
+            friend_status: BTreeMap::new(),
             friends: friends.into_iter().map(|f| (f.public.identity, f)).collect(),
             requests: BTreeMap::new(),
             lookups: 0,
@@ -233,6 +247,24 @@ impl Session {
 
     pub fn unblock(&mut self, who: &Key) {
         self.blocked.remove(who);
+    }
+
+    /// Our status for friends: away or not, and the party we are in (the
+    /// first one, preferring one we lead) and whether it is open.
+    pub fn my_status(&self, away: Away) -> Direct {
+        let me = self.me.public().identity;
+        let pick = self.parties.iter().find(|(_, p)| p.leader == Some(me)).or_else(|| self.parties.iter().next());
+        Direct::Status { away, party: pick.map(|(id, _)| *id), open: pick.is_some_and(|(_, p)| p.code.is_some()) }
+    }
+
+    /// Join a friend's open party in one step: a join request by its id (the
+    /// leader still approves, SPEC §8). Nothing when the friend is in no
+    /// open party or we are already in it.
+    pub fn join_friend(&self, who: &Key) -> Vec<ClientMsg> {
+        match self.friend_status.get(who) {
+            Some(FriendStatus { party: Some(p), open: true, .. }) if self.friends.contains_key(who) && !self.parties.contains_key(p) => vec![ClientMsg::JoinById { party: *p }],
+            _ => vec![],
+        }
     }
 
     /// Our display name for a friend (sent when they come online, so a
@@ -395,12 +427,22 @@ impl Session {
                         self.invites.push(InviteIn { from: from.identity, party, code: code.clone(), until: self.now + Duration::from_secs(secs.into()) });
                         evs.push(Event::Invite { from: from.identity, party, code, expires_s: secs });
                     }
-                    d @ (Direct::Status { .. } | Direct::AskToJoin { .. }) if friend => evs.push(Event::FriendStatus { from: from.identity, status: d }),
+                    Direct::Status { away, party, open } if friend => {
+                        let st = FriendStatus { away, party, open };
+                        if self.friend_status.insert(from.identity, st) != Some(st) {
+                            evs.push(Event::FriendStatus { from: from.identity });
+                        }
+                    }
                     _ => {}
                 }
             }
             ServerMsg::Undelivered { to } => evs.push(Event::Undelivered(to)),
-            ServerMsg::Presence { identity, online } if !self.blocked.contains(&identity) => evs.push(Event::Presence { identity, online }),
+            ServerMsg::Presence { identity, online } if !self.blocked.contains(&identity) => {
+                if !online {
+                    self.friend_status.remove(&identity);
+                }
+                evs.push(Event::Presence { identity, online });
+            }
             ServerMsg::Presence { .. } => {}
             ServerMsg::PartyCreated { party, code } => {
                 let mut p = PartyState { leader: Some(me), members: vec![self.me.public()], code, ..PartyState::default() };

@@ -67,7 +67,10 @@ first.
   (no name in it: display names are seen only by accepted friends, SPEC
   SS8), accept (with the accepter's name), name (the requester's name,
   sent once the accept arrives, and to each friend when they come online so
-  renames reach them; taken only from friends), decline, unfriend, status (online/away, in a party, joinable),
+  renames reach them; taken only from friends), decline, unfriend, status (online/away, the party id the sender is in
+  and whether it is open; sent to online friends whenever it changes, not
+  at all while appearing offline; a friend's JOIN PARTY then sends
+  `JoinById`, which the leader still approves),
   invite (party id and code, expires after 10 minutes), join request for a
   private party, beacon.
 - `Watch { identities }` -> the relay sends `Presence { identity, online }` now

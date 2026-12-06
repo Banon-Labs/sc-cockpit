@@ -65,7 +65,9 @@ pub enum Direct {
     Name { name: String },
     FriendDecline,
     Unfriend,
-    Status { away: Away, in_party: bool, joinable: Option<String> },
+    /// To friends: online or away, and the party we are in (if any) and
+    /// whether it is open, so a friend can ask to join it in one step.
+    Status { away: Away, party: Option<PartyId>, open: bool },
     /// Expires `expires_s` seconds after it was sent (the receiver counts).
     Invite { party: PartyId, code: Option<String>, expires_s: u32 },
     /// The leader hands a member the party key for an epoch.

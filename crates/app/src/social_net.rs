@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use sc_cockpit_social::client::{Event, Friend, Session};
+use sc_cockpit_social::client::{Event, Friend, FriendStatus, Session};
 use sc_cockpit_social::codes;
 use sc_cockpit_social::identity::{Identity, Public};
 use sc_cockpit_social::payload::{self, Away, BeaconKind, Direct, MemberStatus, PartyMsg};
@@ -46,6 +46,8 @@ pub enum Cmd {
     Invite(Key, PartyId),
     AcceptInvite(Key, PartyId),
     DeclineInvite(Key, PartyId),
+    /// Ask to join the party a friend is in (one step; the leader approves).
+    JoinFriend(Key),
     /// Which beacon categories to receive (changed without reconnecting).
     Receive(BeaconReceive),
 }
@@ -91,6 +93,8 @@ pub struct View {
     pub link: Link,
     pub my_code: String,
     pub friends: Vec<(Friend, bool)>,
+    /// What online friends last said: away, their party, open or not.
+    pub friend_status: BTreeMap<Key, FriendStatus>,
     pub requests: Vec<Public>,
     pub parties: Vec<PartyView>,
     pub join_requests: Vec<(PartyId, Public)>,
@@ -116,6 +120,8 @@ struct Ui {
     last_status: Option<MemberStatus>,
     receive: BeaconReceive,
     away: Away,
+    /// The status last sent to friends.
+    friend_status_sent: Option<Direct>,
 }
 
 fn label(friends: &BTreeMap<Key, Friend>, statuses: Option<&MemberStatus>, k: &Key) -> String {
@@ -166,6 +172,7 @@ fn view(s: &Session, ui: &Ui) -> View {
         link: ui.link.clone(),
         my_code: codes::friend_code(&me),
         friends: s.friends.values().map(|f| (f.clone(), ui.online.get(&f.public.identity).copied().unwrap_or(false))).collect(),
+        friend_status: s.friend_status.clone(),
         requests: s.requests.values().cloned().collect(),
         parties,
         join_requests: ui.join_requests.clone(),
@@ -241,7 +248,7 @@ async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_chann
     let Config { relay, name, visible, identity, data, friends_path, receive } = cfg;
     let mut s = Session::new(identity, &name, data.friends);
     s.blocked = data.blocked.into_iter().collect();
-    let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive, away: Away::Online };
+    let mut ui = Ui { online: BTreeMap::new(), join_requests: Vec::new(), notices: VecDeque::new(), link: Link::Connecting, last_status: None, receive, away: Away::Online, friend_status_sent: None };
     let mut delay = Duration::from_secs(2);
     loop {
         ui.link = Link::Connecting;
@@ -253,6 +260,7 @@ async fn run(cfg: Config, cmds: async_channel::Receiver<Cmd>, views: async_chann
         // Presence and pending join requests are forgotten on disconnect.
         // Parties are kept: the relay holds them for two minutes (Welcome says which).
         ui.online.clear();
+        ui.friend_status_sent = None;
         ui.join_requests.clear();
         let reason = match result {
             Ok(()) => "connection closed".to_owned(),
@@ -335,6 +343,9 @@ async fn session(
                             if online && !was && visible {
                                 // A friend came online: our current name (renames reach them this way).
                                 out.extend(s.name_to(&identity));
+                                if let Some(st) = &ui.friend_status_sent {
+                                    out.extend(s.to_friend(&identity, st));
+                                }
                             }
                         }
                         Event::FriendRequest { from } => notice(ui, format!("friend request from #{} (their name shows once you accept)", codes::tag(&from.identity))),
@@ -476,7 +487,27 @@ async fn session(
                         None => notice(ui, "that invite has expired".into()),
                     },
                     Cmd::DeclineInvite(from, party) => s.decline_invite(&from, &party),
+                    Cmd::JoinFriend(k) => {
+                        let m = s.join_friend(&k);
+                        if m.is_empty() {
+                            notice(ui, "that friend is not in an open party now".into());
+                        }
+                        out.extend(m);
+                    }
                 }
+            }
+        }
+        // Friends learn our status (away, party, open) whenever it changes;
+        // with appear-offline nothing is sent.
+        if visible && matches!(ui.link, Link::Online) {
+            let st = s.my_status(ui.away);
+            if ui.friend_status_sent.as_ref() != Some(&st) {
+                for f in s.friends.keys().copied().collect::<Vec<_>>() {
+                    if ui.online.get(&f).copied().unwrap_or(false) {
+                        out.extend(s.to_friend(&f, &st));
+                    }
+                }
+                ui.friend_status_sent = Some(st);
             }
         }
         for m in out {

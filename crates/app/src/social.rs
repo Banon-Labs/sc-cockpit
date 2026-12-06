@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use gtk::glib;
 use gtk::prelude::*;
+use sc_cockpit_social::client::FriendStatus;
 use sc_cockpit_social::identity::Identity;
 use sc_cockpit_social::payload::{Away, BeaconKind, MemberStatus, PRESETS};
 
@@ -72,6 +73,25 @@ fn presence_mark(p: Presence) -> &'static str {
         Presence::Online => "● ",
         Presence::Away => "◐ away · ",
         Presence::Offline => "○ offline (removed after 2 min) · ",
+    }
+}
+
+/// The marker before a friend: online, away or offline.
+fn friend_mark(online: bool, fs: Option<&FriendStatus>) -> &'static str {
+    match (online, fs.map(|s| s.away)) {
+        (false, _) => "○",
+        (true, Some(Away::Away)) => "◐ away ·",
+        (true, _) => "●",
+    }
+}
+
+/// " · in your party" / " · in an open party" / " · in a private party".
+fn friend_party_note(fs: Option<&FriendStatus>, v: &View) -> String {
+    match fs.and_then(|s| s.party.map(|p| (p, s.open))) {
+        Some((p, _)) if v.parties.iter().any(|x| x.id == p) => " · in your party".into(),
+        Some((_, true)) => " · in an open party".into(),
+        Some((_, false)) => " · in a private party".into(),
+        None => String::new(),
     }
 }
 
@@ -590,11 +610,19 @@ impl Social {
         let party = v.parties.first().filter(|p| p.code.is_some() || p.i_lead).map(|p| p.id);
         for (f, online) in &v.friends {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let l = label(&format!("{} {}{} #{}", if *online { "●" } else { "○" }, f.name, org_suffix(&f.org), sc_cockpit_social::codes::tag(&f.public.identity)), "btn-label");
+            let fs = v.friend_status.get(&f.public.identity).filter(|_| *online);
+            let l = label(&format!("{} {}{} #{}{}", friend_mark(*online, fs), f.name, org_suffix(&f.org), sc_cockpit_social::codes::tag(&f.public.identity), friend_party_note(fs, &v)), "btn-label");
             l.set_hexpand(true);
             row.append(&l);
             if let (Some(p), true) = (party, *online) {
                 row.append(&self.act("INVITE", Cmd::Invite(f.public.identity, p)));
+            }
+            if let Some(FriendStatus { party: Some(fp), open: true, .. }) = fs
+                && !v.parties.iter().any(|p| p.id == *fp)
+            {
+                let j = self.act("JOIN PARTY", Cmd::JoinFriend(f.public.identity));
+                j.set_tooltip_text(Some("ask to join their open party; the leader approves"));
+                row.append(&j);
             }
             let (w, k) = (self.weak(), f.public.identity);
             let org = button("ORG");
@@ -633,6 +661,15 @@ impl Social {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn friend_markers() {
+        let away = FriendStatus { away: Away::Away, party: None, open: false };
+        assert_eq!(friend_mark(false, None), "○");
+        assert_eq!(friend_mark(true, None), "●");
+        assert_eq!(friend_mark(true, Some(&away)), "◐ away ·");
+        assert_eq!(presence_mark(Presence::Offline), "○ offline (removed after 2 min) · ");
+    }
 
     #[test]
     fn away_needs_the_game_closed_and_five_idle_minutes() {
