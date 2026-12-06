@@ -8,7 +8,6 @@
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk4_layer_shell::{KeyboardMode, LayerShell};
 
 pub struct TextField {
     pub root: gtk::Box,
@@ -16,11 +15,10 @@ pub struct TextField {
     banner: gtk::Label,
 }
 
-fn set_keyboard(w: &impl IsA<gtk::Widget>, mode: KeyboardMode) {
-    if let Some(win) = w.root().and_downcast::<gtk::Window>()
-        && win.is_layer_window()
-    {
-        win.set_keyboard_mode(mode);
+/// Lend (`true`) or take back the keyboard for the surface holding `w`.
+fn set_keyboard(w: &impl IsA<gtk::Widget>, typing: bool) {
+    if let Some(win) = w.root().and_downcast::<gtk::Window>() {
+        crate::ontop::desktop().lend_keyboard(&win, typing);
     }
 }
 
@@ -98,13 +96,13 @@ impl TextField {
     }
 
     fn borrow_keyboard(&self) {
-        set_keyboard(&self.entry, KeyboardMode::Exclusive);
+        set_keyboard(&self.entry, true);
         self.banner.set_visible(true);
         self.entry.grab_focus();
     }
 
     fn give_back(&self) {
         self.banner.set_visible(false);
-        set_keyboard(&self.entry, KeyboardMode::None);
+        set_keyboard(&self.entry, false);
     }
 }

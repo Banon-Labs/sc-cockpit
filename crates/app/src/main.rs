@@ -14,6 +14,7 @@ mod focus;
 mod gamefiles;
 mod install;
 mod lock;
+mod ontop;
 mod panel;
 mod report_cmd;
 mod said;
@@ -34,7 +35,6 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use sc_cockpit_core::discovery;
 use sc_cockpit_core::fields::FieldMap;
 use sc_cockpit_core::layout::Layout;
@@ -67,31 +67,20 @@ fn load_layout() -> (Layout, Option<PathBuf>) {
 }
 
 fn place(window: &gtk::Window, args: &Args) -> Result<(), String> {
-    if !gtk4_layer_shell::is_supported() {
-        return Err("this desktop has no layer-shell support: running as an ordinary window, which takes focus when clicked".into());
+    let d = ontop::desktop();
+    if !d.supported() {
+        return Err(d.missing().into());
     }
-    window.init_layer_shell();
-    window.set_namespace(Some("sc-cockpit"));
-    window.set_layer(Layer::Top);
-    window.set_keyboard_mode(KeyboardMode::None);
+    d.make(window, "sc-cockpit");
     if let Some(name) = &args.monitor {
         match named_monitor(name) {
-            Some(m) => window.set_monitor(Some(&m)),
+            Some(m) => d.set_monitor(window, &m),
             None => return Err(format!("no monitor named {name}; use --list-monitors")),
         }
     }
     match args.placement {
-        Placement::Fill => {
-            for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-                window.set_anchor(e, true);
-            }
-        }
-        Placement::Anchored { anchor, margin } => {
-            panel::anchor(window, anchor);
-            for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-                window.set_margin(e, margin);
-            }
-        }
+        Placement::Fill => d.place(window, ontop::Where::Fill, 0),
+        Placement::Anchored { anchor, margin } => d.place(window, ontop::Where::At(anchor), margin),
     }
     Ok(())
 }
@@ -205,7 +194,7 @@ fn main() -> glib::ExitCode {
             app: app.clone(),
             main: window.upcast_ref::<gtk::Window>().downgrade(),
             monitor: args.monitor.as_deref().and_then(named_monitor),
-            layer_ok: gtk4_layer_shell::is_supported(),
+            layer_ok: ontop::desktop().supported(),
             layout: RefCell::new(layout),
             layout_path,
         });

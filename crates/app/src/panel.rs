@@ -11,7 +11,6 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use sc_cockpit_core::layout::{Anchor, Layout, PanelState};
 
 /// Gap between a popped-out panel and the monitor edges: none, so the panel
@@ -74,13 +73,8 @@ fn small_button(text: &str, tip: &str) -> gtk::Button {
     b
 }
 
-/// Anchor a layer surface to the edges `a` names.
-pub fn anchor(w: &gtk::Window, a: Anchor) {
-    let e = a.edges();
-    w.set_anchor(Edge::Top, e.top);
-    w.set_anchor(Edge::Bottom, e.bottom);
-    w.set_anchor(Edge::Left, e.left);
-    w.set_anchor(Edge::Right, e.right);
+fn anchor(w: &gtk::Window, a: Anchor) {
+    crate::ontop::desktop().place(w, crate::ontop::Where::At(a), MARGIN);
 }
 
 impl Panel {
@@ -223,15 +217,10 @@ impl Panel {
         }
         let place = self.state().anchor;
         let win = gtk::Window::builder().application(&self.shell.app).title(self.title).build();
-        win.init_layer_shell();
-        win.set_namespace(Some("sc-cockpit-panel"));
-        win.set_layer(Layer::Top);
-        win.set_keyboard_mode(KeyboardMode::None);
+        let d = crate::ontop::desktop();
+        d.make(&win, "sc-cockpit-panel");
         if let Some(m) = self.shell.monitor() {
-            win.set_monitor(Some(&m));
-        }
-        for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-            win.set_margin(e, MARGIN);
+            d.set_monitor(&win, &m);
         }
         anchor(&win, place);
         self.slot.remove(&self.frame);
