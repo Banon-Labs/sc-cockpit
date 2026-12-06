@@ -245,6 +245,8 @@ pub struct Dashboard {
     social_page: gtk::ScrolledWindow,
     social_open: Cell<bool>,
     channel_btn: gtk::Button,
+    show_hidden: gtk::Button,
+    shell: Rc<Shell>,
     /// Channels in the install, and the one whose keybinds the buttons have.
     channels: RefCell<Vec<String>>,
     catalog_for: RefCell<Option<String>>,
@@ -348,6 +350,11 @@ impl Dashboard {
         channel_btn.set_focus_on_click(false);
         channel_btn.set_sensitive(false);
         header.append(&channel_btn);
+        let show_hidden = gtk::Button::with_label("SHOW HIDDEN");
+        show_hidden.add_css_class("hdr-btn");
+        show_hidden.set_focus_on_click(false);
+        show_hidden.set_visible(false);
+        header.append(&show_hidden);
         let reset = gtk::Button::with_label("RESET LAYOUT");
         reset.add_css_class("hdr-btn");
         reset.set_focus_on_click(false);
@@ -406,18 +413,18 @@ impl Dashboard {
             flow.insert(&frame, -1);
             tiles.push(Tile { title, frame, value, note });
         }
-        let status_panel = Panel::new(shell.clone(), "status", "STATUS", &flow, None);
+        let status_panel = Panel::new(shell.clone(), "status", "STATUS", &flow, None, false);
         root.append(status_panel.slot());
 
         let ship = ShipView::new();
-        let ship_panel = Panel::new(shell.clone(), "ship", "SHIP VIEW", &ship.root, None);
+        let ship_panel = Panel::new(shell.clone(), "ship", "SHIP VIEW", &ship.root, None, false);
         root.append(ship_panel.slot());
 
         let controls = Controls::new(shell.clone(), buttons);
-        let controls_panel = Panel::new(shell.clone(), "controls", "CONTROLS", &controls.body, Some(controls.header.upcast_ref()));
+        let controls_panel = Panel::new(shell.clone(), "controls", "CONTROLS", &controls.body, Some(controls.header.upcast_ref()), false);
         root.append(controls_panel.slot());
 
-        let social_panel = Panel::new(shell.clone(), "social", "SOCIAL", &social.small, None);
+        let social_panel = Panel::new(shell.clone(), "social", "SOCIAL", &social.small, None, true);
         root.append(social_panel.slot());
         let social_page = gtk::ScrolledWindow::new();
         social_page.set_child(Some(&social.page));
@@ -449,6 +456,8 @@ impl Dashboard {
             social_page,
             social_open: Cell::new(false),
             channel_btn,
+            show_hidden,
+            shell: shell.clone(),
             channels: RefCell::new(Vec::new()),
             catalog_for: RefCell::new(None),
             last_status: RefCell::new(None),
@@ -497,6 +506,22 @@ impl Dashboard {
                 Err(e) => eprintln!("channel: {e}"),
             }
         });
+        for p in &d.panels {
+            let w = Rc::downgrade(&d);
+            p.connect_hidden(move || {
+                if let Some(d) = w.upgrade() {
+                    d.update_show_hidden();
+                }
+            });
+        }
+        let w = Rc::downgrade(&d);
+        d.show_hidden.connect_clicked(move |_| {
+            let Some(d) = w.upgrade() else { return };
+            for p in &d.panels {
+                p.set_hidden(false);
+            }
+            d.update_show_hidden();
+        });
         let w = Rc::downgrade(&d);
         reset.connect_clicked(move |_| {
             let Some(d) = w.upgrade() else { return };
@@ -504,8 +529,12 @@ impl Dashboard {
             for p in &d.panels {
                 p.dock();
             }
-            *shell.layout.borrow_mut() = Layout::default();
-            shell.save();
+            *d.shell.layout.borrow_mut() = Layout::default();
+            d.shell.save();
+            for p in &d.panels {
+                p.restore();
+            }
+            d.update_show_hidden();
             if let Some(sw) = d.switcher.borrow().as_ref() {
                 d.shown.set(None);
                 d.apply_page(sw.shown(), sw.auto(), sw.peeking());
@@ -519,11 +548,19 @@ impl Dashboard {
         &self.root
     }
 
-    /// Pop panels back out where they were last time.
+    /// Pop panels back out where they were last time; hidden and folded as saved.
     pub fn restore_layout(&self) {
         for p in &self.panels {
             p.restore();
         }
+        self.update_show_hidden();
+    }
+
+    /// SHOW HIDDEN is there while the user has hidden panels.
+    fn update_show_hidden(&self) {
+        let hidden = self.shell.layout.borrow().hidden_panels();
+        self.show_hidden.set_visible(!hidden.is_empty());
+        self.show_hidden.set_tooltip_text(Some(&format!("show the hidden panels again ({})", hidden.join(", "))));
     }
 
     pub fn show_status(self: &Rc<Self>, s: &crate::status::Status) {

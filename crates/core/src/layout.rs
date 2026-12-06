@@ -1,5 +1,6 @@
 //! The dashboard's own layout settings (SPEC §6): which panels are popped out
-//! and to which corner, and how long the click lock stays open. Stored as TOML
+//! and to which corner, hidden or collapsed, and how long the click lock stays
+//! open. Stored as TOML
 //! in `$XDG_CONFIG_HOME/sc-cockpit/layout.toml`; a missing file means defaults.
 
 use std::collections::BTreeMap;
@@ -48,6 +49,12 @@ pub struct PanelState {
     pub popped: bool,
     #[serde(default)]
     pub corner: Corner,
+    /// The user hid the panel; RESET LAYOUT (or SHOW HIDDEN) brings it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Only the header shows (for panels that can collapse).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
 }
 
 pub const DEFAULT_UNLOCK_SECONDS: u32 = 60;
@@ -89,6 +96,11 @@ impl Layout {
 
     pub fn panel(&self, name: &str) -> PanelState {
         self.panels.get(name).copied().unwrap_or_default()
+    }
+
+    /// Names of the panels the user hid.
+    pub fn hidden_panels(&self) -> Vec<String> {
+        self.panels.iter().filter(|(_, s)| s.hidden).map(|(n, _)| n.clone()).collect()
     }
 
     pub fn set_panel(&mut self, name: &str, s: PanelState) {
@@ -170,7 +182,10 @@ mod tests {
         assert_eq!(Layout::load(&path).unwrap(), Layout::default());
 
         let mut l = Layout::default();
-        l.set_panel("controls", PanelState { popped: true, corner: Corner::TopLeft });
+        l.set_panel("controls", PanelState { popped: true, corner: Corner::TopLeft, ..PanelState::default() });
+        l.set_panel("ship", PanelState { hidden: true, ..PanelState::default() });
+        l.set_panel("social", PanelState { collapsed: true, ..PanelState::default() });
+        assert_eq!(l.hidden_panels(), vec!["ship".to_owned()]);
         l.unlock_seconds = 10;
         let def = vec!["a".to_owned(), "b".to_owned()];
         l.set_page_buttons("vehicle", vec!["b".into()], &def);
@@ -179,10 +194,15 @@ mod tests {
         l.save(&path).unwrap();
         let back = Layout::load(&path).unwrap();
         assert_eq!(back, l);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("top-left"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("top-left"));
+        assert!(text.contains("hidden = true") && text.contains("collapsed = true"), "{text}");
+        assert!(!text.contains("hidden = false"), "{text}");
 
         // Back to defaults removes the file.
         l.set_panel("controls", PanelState::default());
+        l.set_panel("ship", PanelState::default());
+        l.set_panel("social", PanelState::default());
         l.unlock_seconds = DEFAULT_UNLOCK_SECONDS;
         l.set_page_buttons("vehicle", def.clone(), &def);
         assert!(l.panels.is_empty() && l.pages.is_empty());
@@ -193,7 +213,8 @@ mod tests {
         std::fs::write(&path, "[panels.flight]\npopped = true\n").unwrap();
         let p = Layout::load(&path).unwrap();
         assert_eq!(p.unlock_seconds, DEFAULT_UNLOCK_SECONDS);
-        assert_eq!(p.panel("flight"), PanelState { popped: true, corner: Corner::BottomRight });
+        assert_eq!(p.panel("flight"), PanelState { popped: true, corner: Corner::BottomRight, ..PanelState::default() });
+        assert!(!p.panel("flight").hidden);
         std::fs::write(&path, "panels = 3").unwrap();
         assert!(Layout::load(&path).is_err());
     }
