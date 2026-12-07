@@ -19,6 +19,7 @@ pub mod keysend;
 pub mod launch;
 pub mod layout;
 pub mod p4k;
+pub mod report;
 pub mod session;
 pub mod shipview;
 pub mod source;
