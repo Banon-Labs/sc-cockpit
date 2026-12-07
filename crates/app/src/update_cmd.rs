@@ -21,8 +21,18 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 pub enum Found {
     /// Self-update is off in this build: the reason. Nothing was contacted.
     NotSetUp(String),
+    /// The feed URL itself is a 404: no release has been published yet.
+    NoRelease,
     UpToDate { latest: String },
     Newer(Feed),
+}
+
+/// Whether `err` (from fetching the feed) says the feed URL is missing:
+/// GitHub's "latest release asset" URL is a plain 404, with no redirect,
+/// while the project has no release. A 404 after a redirect is a release
+/// that lacks the feed, which stays an error.
+fn no_release_yet(err: &str, feed_url: &str) -> bool {
+    err == format!("{feed_url}: HTTP 404 Not Found")
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
@@ -57,9 +67,11 @@ pub fn check() -> Result<Found, String> {
         Err(e) => return Ok(Found::NotSetUp(e)),
     };
     let client = Client::new()?;
-    Ok(match runtime()?.block_on(check_with(&client, &trust, CURRENT))? {
-        Verdict::UpToDate { latest } => Found::UpToDate { latest },
-        Verdict::Newer(f) => Found::Newer(f),
+    Ok(match runtime()?.block_on(check_with(&client, &trust, CURRENT)) {
+        Ok(Verdict::UpToDate { latest }) => Found::UpToDate { latest },
+        Ok(Verdict::Newer(f)) => Found::Newer(f),
+        Err(e) if update::RELEASE_FEED_URL.is_some_and(|u| no_release_yet(&e, u)) => Found::NoRelease,
+        Err(e) => return Err(e),
     })
 }
 
@@ -85,6 +97,7 @@ pub fn installed_note(version: &str, path: &std::path::Path) -> String {
 pub fn describe(found: &Found) -> Vec<String> {
     match found {
         Found::NotSetUp(why) => vec![format!("{why}; nothing was contacted")],
+        Found::NoRelease => vec![format!("no sc-cockpit release has been published yet (this is {CURRENT})")],
         Found::UpToDate { latest } => vec![format!("sc-cockpit {CURRENT} is up to date (latest release: {latest})")],
         Found::Newer(f) => vec![format!("sc-cockpit {} is available (this is {CURRENT})", f.version), "changelog:".into(), f.changelog.clone()],
     }
@@ -127,6 +140,16 @@ mod tests {
     use std::io::Cursor;
     use std::sync::{Arc, Mutex};
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn only_a_plain_404_of_the_feed_means_no_release_yet() {
+        let u = "https://github.com/o/r/releases/latest/download/f.json";
+        assert!(no_release_yet(&format!("{u}: HTTP 404 Not Found"), u));
+        // A release without the feed: the 404 is at the redirected URL.
+        assert!(!no_release_yet("https://github.com/o/r/releases/download/v1/f.json: HTTP 404 Not Found", u));
+        assert!(!no_release_yet(&format!("{u}: HTTP 500 Internal Server Error"), u));
+        assert_eq!(describe(&Found::NoRelease), vec![format!("no sc-cockpit release has been published yet (this is {CURRENT})")]);
+    }
 
     fn sign(pair: &minisign::KeyPair, data: &[u8], comment: &str) -> Vec<u8> {
         minisign::sign(Some(&pair.pk), &pair.sk, Cursor::new(data), Some(comment), None).unwrap().into_string().into_bytes()
