@@ -11,9 +11,14 @@ mod binds;
 mod controls;
 mod fill_cmd;
 mod focus;
+mod gamefiles;
+mod install;
 mod lock;
+mod ontop;
+mod overlay;
 mod panel;
 mod report_cmd;
+mod said;
 mod sender;
 mod shipview;
 mod social;
@@ -22,7 +27,11 @@ mod social_net;
 mod status;
 mod telemetry_cmd;
 mod textfield;
+mod transfer_cmd;
 mod ui;
+mod update_cmd;
+mod update_net;
+mod update_view;
 
 use std::path::PathBuf;
 use std::cell::RefCell;
@@ -31,7 +40,6 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use sc_cockpit_core::discovery;
 use sc_cockpit_core::fields::FieldMap;
 use sc_cockpit_core::layout::Layout;
@@ -64,32 +72,20 @@ fn load_layout() -> (Layout, Option<PathBuf>) {
 }
 
 fn place(window: &gtk::Window, args: &Args) -> Result<(), String> {
-    if !gtk4_layer_shell::is_supported() {
-        return Err("this desktop has no layer-shell support: running as an ordinary window, which takes focus when clicked".into());
+    let d = ontop::desktop();
+    if !d.supported() {
+        return Err(d.missing().into());
     }
-    window.init_layer_shell();
-    window.set_namespace(Some("sc-cockpit"));
-    window.set_layer(Layer::Top);
-    window.set_keyboard_mode(KeyboardMode::None);
+    d.make(window, "sc-cockpit");
     if let Some(name) = &args.monitor {
         match named_monitor(name) {
-            Some(m) => window.set_monitor(Some(&m)),
+            Some(m) => d.set_monitor(window, Some(&m)),
             None => return Err(format!("no monitor named {name}; use --list-monitors")),
         }
     }
     match args.placement {
-        Placement::Fill => {
-            for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-                window.set_anchor(e, true);
-            }
-        }
-        Placement::Corner { top, left, margin } => {
-            window.set_anchor(if top { Edge::Top } else { Edge::Bottom }, true);
-            window.set_anchor(if left { Edge::Left } else { Edge::Right }, true);
-            for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-                window.set_margin(e, margin);
-            }
-        }
+        Placement::Fill => d.place(window, ontop::Where::Fill, 0),
+        Placement::Anchored { anchor, margin } => d.place(window, ontop::Where::At(anchor), margin),
     }
     Ok(())
 }
@@ -119,6 +115,20 @@ fn start_feed(opts: Options) -> async_channel::Receiver<Update> {
     ui_rx
 }
 
+/// Count clicks and pointer movement on `w` as activity for away detection.
+fn watch_activity(w: &gtk::Window, social: &std::rc::Rc<social::Social>) {
+    let click = gtk::GestureClick::new();
+    click.set_button(0);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let s = social.clone();
+    click.connect_pressed(move |_, _, _, _| s.activity());
+    w.add_controller(click);
+    let motion = gtk::EventControllerMotion::new();
+    let s = social.clone();
+    motion.connect_motion(move |_, _, _| s.activity());
+    w.add_controller(motion);
+}
+
 fn main() -> glib::ExitCode {
     let args = match args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
@@ -131,6 +141,7 @@ fn main() -> glib::ExitCode {
         println!("{}", args::USAGE);
         return glib::ExitCode::SUCCESS;
     }
+    install::init(args.game_dir.clone(), args.channel.clone());
     if args.list_buttons {
         return binds::list();
     }
@@ -154,6 +165,14 @@ fn main() -> glib::ExitCode {
     }
     if args.report {
         return report_cmd::run();
+    }
+    if args.check_update {
+        return update_cmd::run_cli();
+    }
+    match &args.transfer {
+        Some(args::TransferCmd::Export(f)) => return transfer_cmd::run_export(f),
+        Some(args::TransferCmd::Import { file, code, force }) => return transfer_cmd::run_import(file, code, *force),
+        None => {}
     }
     // The dashboard run keeps a log and leaves a local report on a panic (SPEC §9).
     if let Some(dir) = report_cmd::data_dir() {
@@ -187,7 +206,7 @@ fn main() -> glib::ExitCode {
         ui::load_css();
         let window = gtk::ApplicationWindow::builder().application(app).title("Cockpit").build();
         let mut placement_note = place(window.upcast_ref(), &args).err();
-        if placement_note.is_none() && matches!(args.placement, Placement::Corner { .. }) && focus::follow_mouse_on() {
+        if placement_note.is_none() && matches!(args.placement, Placement::Anchored { .. }) && focus::follow_mouse_on() {
             placement_note = Some(
                 "focus follows the mouse here (Hyprland follow_mouse = 1): move the pointer straight from the game onto this panel; crossing another window gives it focus and the buttons will refuse to send. Filling a monitor, or follow_mouse = 2, avoids this".into(),
             );
@@ -195,20 +214,24 @@ fn main() -> glib::ExitCode {
         if let Some(n) = &placement_note {
             eprintln!("placement: {n}");
         }
-        let buttons = binds::channel().and_then(|c| binds::load(&c));
-        if let Err(e) = &buttons {
-            eprintln!("buttons: {e}");
-        }
+        // The keybinds load once the status watcher has picked the channel.
+        let buttons = Err("loading the keybinds".to_owned());
         let (layout, layout_path) = load_layout();
         let shell = Rc::new(panel::Shell {
             app: app.clone(),
             main: window.upcast_ref::<gtk::Window>().downgrade(),
             monitor: args.monitor.as_deref().and_then(named_monitor),
-            layer_ok: gtk4_layer_shell::is_supported(),
+            layer_ok: ontop::desktop().supported(),
             layout: RefCell::new(layout),
             layout_path,
         });
-        let dash = ui::Dashboard::new(shell, map.clone(), placement_note, buttons, social::Social::new(args.relay.clone()));
+        let social = social::Social::new(args.relay.clone());
+        let dash = ui::Dashboard::new(shell, map.clone(), placement_note, buttons, social.clone());
+        // Input on any of the app's windows (the dashboard and popped-out
+        // panels) keeps the player from counting as away (SPEC §8).
+        watch_activity(window.upcast_ref::<gtk::Window>(), &social);
+        let s = social.clone();
+        app.connect_window_added(move |_, w| watch_activity(w, &s));
         window.set_child(Some(dash.root()));
         // Popped-out panels are windows of the app too; closing the dashboard ends it.
         let a = app.clone();
@@ -230,7 +253,9 @@ fn main() -> glib::ExitCode {
         let srx = status::start();
         glib::spawn_future_local(async move {
             while let Ok(s) = srx.recv().await {
-                dash.show_status(&status::describe(&s), s.running);
+                // The game server (shard) from Game.log, for the party (hide-server applies).
+                social.game(s.running, s.session.shard.clone());
+                dash.show_status(&s);
             }
         });
     });

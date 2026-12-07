@@ -62,7 +62,13 @@ struct Party {
     code: Option<String>,
     blocked: HashSet<Key>,
     pending: HashMap<Key, Public>,
+    /// Members whose connection dropped, and since when. They stay members
+    /// for [`GRACE`] (SPEC §8: offline, removed after 2 minutes).
+    offline: HashMap<Key, Instant>,
 }
+
+/// How long a disconnected member is held in its parties.
+pub const GRACE: Duration = Duration::from_secs(120);
 
 pub type Out = Vec<(Key, ServerMsg)>;
 
@@ -102,7 +108,7 @@ impl Hub {
         let mut out = Vec::new();
         let replaced = self.conns.get(&public.identity).map(|c| c.id);
         if let Some(old) = replaced {
-            out.extend(self.disconnect(old, public.identity));
+            out.extend(self.disconnect(old, public.identity, now));
         }
         self.conns.insert(
             public.identity,
@@ -121,12 +127,30 @@ impl Hub {
             self.friend_codes.insert(codes::friend_code(&public.identity), public.identity);
             self.presence(public.identity, true, &mut out);
         }
-        out.push((public.identity, ServerMsg::Welcome));
+        // Back within the grace period: the parties held for it are its again.
+        let held: Vec<PartyId> = self.parties.iter_mut().filter_map(|(id, p)| p.offline.remove(&public.identity).map(|_| *id)).collect();
+        self.conns.get_mut(&public.identity).expect("just inserted").parties.extend(held.iter().copied());
+        out.push((public.identity, ServerMsg::Welcome { parties: held.clone() }));
+        for p in held {
+            self.members_msg(p, &mut out);
+        }
         (out, replaced)
     }
 
-    /// The connection `id` of `identity` closed. Ignored if a newer one took over.
-    pub fn disconnect(&mut self, id: u64, identity: Key) -> Out {
+    /// Remove members offline for longer than [`GRACE`]. Call every few seconds.
+    pub fn tick(&mut self, now: Instant) -> Out {
+        let mut out = Vec::new();
+        let expired: Vec<(PartyId, Key)> =
+            self.parties.iter().flat_map(|(id, p)| p.offline.iter().filter(|(_, since)| now.saturating_duration_since(**since) >= GRACE).map(|(k, _)| (*id, *k))).collect();
+        for (party, who) in expired {
+            self.leave(party, who, &mut out);
+        }
+        out
+    }
+
+    /// The connection `id` of `identity` closed. Ignored if a newer one took
+    /// over. Its parties hold it as offline for [`GRACE`].
+    pub fn disconnect(&mut self, id: u64, identity: Key, now: Instant) -> Out {
         let mut out = Vec::new();
         if self.conns.get(&identity).map(|c| c.id) != Some(id) {
             return out;
@@ -145,7 +169,10 @@ impl Hub {
             self.presence(identity, false, &mut out);
         }
         for p in conn.parties {
-            self.leave(p, identity, &mut out);
+            if let Some(party) = self.parties.get_mut(&p) {
+                party.offline.insert(identity, now);
+            }
+            self.members_msg(p, &mut out);
         }
         for party in self.parties.values_mut() {
             party.pending.remove(&identity);
@@ -155,8 +182,9 @@ impl Hub {
 
     fn members_msg(&self, party: PartyId, out: &mut Out) {
         let Some(p) = self.parties.get(&party) else { return };
-        for m in &p.members {
-            out.push((m.identity, ServerMsg::Members { party, leader: p.leader, members: p.members.clone(), code: p.code.clone() }));
+        let offline: Vec<Key> = p.members.iter().map(|m| m.identity).filter(|k| p.offline.contains_key(k)).collect();
+        for m in p.members.iter().filter(|m| !p.offline.contains_key(&m.identity)) {
+            out.push((m.identity, ServerMsg::Members { party, leader: p.leader, members: p.members.clone(), code: p.code.clone(), offline: offline.clone() }));
         }
     }
 
@@ -164,6 +192,7 @@ impl Hub {
         let Some(p) = self.parties.get_mut(&party) else { return };
         let Some(pos) = p.members.iter().position(|m| m.identity == who) else { return };
         p.members.remove(pos);
+        p.offline.remove(&who);
         if let Some(c) = self.conns.get_mut(&who) {
             c.parties.remove(&party);
             out.push((who, ServerMsg::PartyGone { party }));
@@ -176,7 +205,8 @@ impl Hub {
             return;
         }
         if p.leader == who {
-            p.leader = p.members[0].identity;
+            // The longest-standing member, preferring one who is connected.
+            p.leader = p.members.iter().find(|m| !p.offline.contains_key(&m.identity)).unwrap_or(&p.members[0]).identity;
         }
         self.members_msg(party, out);
     }
@@ -250,18 +280,22 @@ impl Hub {
                 }
                 let id = random_party_id();
                 let code = open.then(|| self.new_code(id));
-                self.parties.insert(id, Party { leader: from, members: vec![me], code: code.clone(), blocked: HashSet::new(), pending: HashMap::new() });
+                self.parties.insert(id, Party { leader: from, members: vec![me], code: code.clone(), blocked: HashSet::new(), pending: HashMap::new(), offline: HashMap::new() });
                 self.conns.get_mut(&from).expect("connected").parties.insert(id);
                 out.push((from, ServerMsg::PartyCreated { party: id, code }));
                 self.members_msg(id, &mut out);
             }
-            ClientMsg::JoinByCode { code } => {
+            ClientMsg::JoinByCode { .. } | ClientMsg::JoinById { .. } => {
                 if !conn.joins.take(now) {
                     out.push((from, ServerMsg::Limited));
                     return out;
                 }
                 let full = conn.parties.len() >= MAX_PARTIES;
-                let target = codes::normalize(&code, PARTY_CODE_LEN).and_then(|c| self.party_codes.get(&c).copied());
+                let target = match msg {
+                    ClientMsg::JoinByCode { code } => codes::normalize(&code, PARTY_CODE_LEN).and_then(|c| self.party_codes.get(&c).copied()),
+                    ClientMsg::JoinById { party } => Some(party),
+                    _ => None,
+                };
                 let Some((id, p)) = target.and_then(|id| self.parties.get_mut(&id).map(|p| (id, p))).filter(|(_, p)| !p.blocked.contains(&from)) else {
                     out.push((from, ServerMsg::NoSuchParty));
                     return out;
@@ -335,7 +369,7 @@ impl Hub {
             }
             ClientMsg::ToParty { party, epoch, blob } => match self.parties.get(&party).filter(|p| p.members.iter().any(|m| m.identity == from)) {
                 Some(p) => {
-                    for m in p.members.iter().filter(|m| m.identity != from) {
+                    for m in p.members.iter().filter(|m| m.identity != from && !p.offline.contains_key(&m.identity)) {
                         out.push((m.identity, ServerMsg::FromParty { party, from, epoch, blob: blob.clone() }));
                     }
                 }
@@ -372,7 +406,7 @@ mod tests {
             let p = Identity::generate().public();
             self.next += 1;
             let (out, _) = self.hub.connect(self.next, p, visible, self.now);
-            assert!(out.contains(&(p.identity, ServerMsg::Welcome)));
+            assert!(out.contains(&(p.identity, ServerMsg::Welcome { parties: vec![] })));
             (p, self.next)
         }
         fn send(&mut self, from: &Public, m: ClientMsg) -> Out {
@@ -402,7 +436,7 @@ mod tests {
         let out = t.send(&a, ClientMsg::Watch { identities: vec![b.identity, ghost.identity] });
         assert!(to(&out, &a).contains(&&ServerMsg::Presence { identity: b.identity, online: true }));
         assert!(to(&out, &a).contains(&&ServerMsg::Presence { identity: ghost.identity, online: false }));
-        let out = t.hub.disconnect(b_id, b.identity);
+        let out = t.hub.disconnect(b_id, b.identity, t.now);
         assert_eq!(to(&out, &a), vec![&ServerMsg::Presence { identity: b.identity, online: false }]);
         // b comes back on a new connection.
         t.next += 1;
@@ -417,7 +451,7 @@ mod tests {
         t.next += 1;
         let (_, replaced) = t.hub.connect(t.next, a, true, t.now);
         assert_eq!(replaced, Some(old));
-        assert!(t.hub.disconnect(old, a.identity).is_empty());
+        assert!(t.hub.disconnect(old, a.identity, t.now).is_empty());
         assert_eq!(t.hub.online(), 1);
     }
 
@@ -457,11 +491,56 @@ mod tests {
         t.send(&lead, ClientMsg::SetOpen { party, open: false });
         let (d, _) = t.join(true);
         assert_eq!(to(&t.send(&d, ClientMsg::JoinByCode { code: code.clone() }), &d), vec![&ServerMsg::NoSuchParty]);
-        // Leader leaves: b leads. b disconnects: the party ends.
+        // By id (from a friend's invite) a private party can still be asked; the leader decides.
+        let out = t.send(&d, ClientMsg::JoinById { party });
+        assert_eq!(to(&out, &d), vec![&ServerMsg::JoinPending]);
+        assert_eq!(to(&out, &lead), vec![&ServerMsg::JoinRequest { party, from: d }]);
+        assert_eq!(to(&t.send(&c, ClientMsg::JoinById { party }), &c), vec![&ServerMsg::NoSuchParty], "blocked by id too");
+        assert_eq!(to(&t.send(&d, ClientMsg::JoinById { party: [9; 16] }), &d), vec![&ServerMsg::NoSuchParty]);
+        t.send(&lead, ClientMsg::Decline { party, member: d.identity });
+        // Leader leaves: b leads. b disconnects: held for two minutes, then the party ends.
         let out = t.send(&lead, ClientMsg::Leave { party });
         assert!(matches!(to(&out, &b)[0], ServerMsg::Members { leader, .. } if *leader == b.identity));
-        t.hub.disconnect(b_id, b.identity);
+        t.hub.disconnect(b_id, b.identity, t.now);
+        assert!(t.hub.tick(t.now + GRACE - Duration::from_secs(1)).is_empty());
+        assert_eq!(t.hub.parties.len(), 1, "held while offline");
+        t.hub.tick(t.now + GRACE);
         assert!(t.hub.parties.is_empty() && t.hub.party_codes.is_empty());
+    }
+
+    #[test]
+    fn offline_members_are_held_then_removed() {
+        let mut t = T::new();
+        let (lead, _) = t.join(true);
+        let (b, b_id) = t.join(true);
+        let (c, c_id) = t.join(true);
+        let out = t.send(&lead, ClientMsg::CreateParty { open: true });
+        let ServerMsg::PartyCreated { party, code: Some(code) } = to(&out, &lead)[0].clone() else { panic!() };
+        for m in [b, c] {
+            t.send(&m, ClientMsg::JoinByCode { code: code.clone() });
+            t.send(&lead, ClientMsg::Admit { party, member: m.identity });
+        }
+        // b drops: still a member, marked offline to the others.
+        let out = t.hub.disconnect(b_id, b.identity, t.now);
+        assert!(matches!(to(&out, &lead)[0], ServerMsg::Members { members, offline, .. } if members.len() == 3 && *offline == vec![b.identity]));
+        assert!(to(&out, &b).is_empty());
+        // Back within the grace period: the party is still its own.
+        t.next += 1;
+        let (out, _) = t.hub.connect(t.next, b, true, t.now + Duration::from_secs(60));
+        assert_eq!(to(&out, &b)[0], &ServerMsg::Welcome { parties: vec![party] });
+        assert!(matches!(to(&out, &lead)[0], ServerMsg::Members { offline, .. } if offline.is_empty()));
+        let out = t.send(&b, ClientMsg::ToParty { party, epoch: 1, blob: vec![1] });
+        assert_eq!(to(&out, &lead).len(), 1, "a member again");
+        // c drops and stays away: removed after two minutes, the rest are told.
+        let gone_at = t.now;
+        t.hub.disconnect(c_id, c.identity, gone_at);
+        assert!(t.hub.tick(gone_at + Duration::from_secs(119)).is_empty());
+        let out = t.hub.tick(gone_at + GRACE);
+        assert!(matches!(to(&out, &lead)[0], ServerMsg::Members { members, offline, .. } if members.len() == 2 && offline.is_empty()));
+        // c reconnecting after that gets no parties back.
+        t.next += 1;
+        let (out, _) = t.hub.connect(t.next, c, true, gone_at + GRACE + Duration::from_secs(1));
+        assert_eq!(to(&out, &c), vec![&ServerMsg::Welcome { parties: vec![] }]);
     }
 
     #[test]

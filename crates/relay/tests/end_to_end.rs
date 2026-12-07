@@ -31,7 +31,7 @@ async fn login(url: &str, id: &Identity) -> Ws {
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     let ServerMsg::Challenge { nonce } = recv(&mut ws).await else { panic!("no challenge") };
     send(&mut ws, &ClientMsg::Hello { public: id.public(), sig: id.sign_hello(&nonce), visible: true }).await;
-    assert_eq!(recv(&mut ws).await, ServerMsg::Welcome);
+    assert_eq!(recv(&mut ws).await, ServerMsg::Welcome { parties: vec![] });
     ws
 }
 
@@ -58,13 +58,17 @@ async fn friends_and_party_end_to_end() {
     assert_eq!(public, bob.public());
     let ab = seal::pair_key(&alice, &public).unwrap();
     let aad = seal::direct_aad(&alice.public().identity, &public.identity);
-    let req = postcard::to_stdvec(&Direct::FriendRequest { name: "Alice".into() }).unwrap();
+    let req = postcard::to_stdvec(&Direct::FriendRequest).unwrap();
     send(&mut a, &ClientMsg::Direct { to: public.identity, blob: seal::seal(&ab, &aad, &req) }).await;
     let ServerMsg::DirectFrom { from, blob } = recv(&mut b).await else { panic!() };
-    assert!(!blob.windows(5).any(|w| w == b"Alice"), "the relay saw only sealed bytes");
     let ba = seal::pair_key(&bob, &from).unwrap();
     let opened = seal::open(&ba, &seal::direct_aad(&from.identity, &bob.public().identity), &blob).unwrap();
-    assert_eq!(postcard::from_bytes::<Direct>(&opened).unwrap(), Direct::FriendRequest { name: "Alice".into() });
+    assert_eq!(postcard::from_bytes::<Direct>(&opened).unwrap(), Direct::FriendRequest);
+    // After acceptance the name travels sealed: the relay never sees it.
+    let name = postcard::to_stdvec(&Direct::Name { name: "Alice".into() }).unwrap();
+    send(&mut a, &ClientMsg::Direct { to: public.identity, blob: seal::seal(&ab, &aad, &name) }).await;
+    let ServerMsg::DirectFrom { blob, .. } = recv(&mut b).await else { panic!() };
+    assert!(!blob.windows(5).any(|w| w == b"Alice"), "the relay saw only sealed bytes");
 
     // Alice makes a party; Bob asks to join with the code; Alice admits him.
     send(&mut a, &ClientMsg::CreateParty { open: true }).await;
@@ -92,7 +96,7 @@ async fn friends_and_party_end_to_end() {
     let got: PartyMsg = postcard::from_bytes(&seal::open(&party_key, &seal::party_aad(&party, epoch, &from), &blob).unwrap()).unwrap();
     assert_eq!(got, status);
 
-    // Bob drops off: Alice is told, and the party shrinks to her.
+    // Bob drops off: Alice is told he is offline; he stays a member for two minutes.
     drop(b);
-    assert!(matches!(recv(&mut a).await, ServerMsg::Members { members, .. } if members.len() == 1));
+    assert!(matches!(recv(&mut a).await, ServerMsg::Members { members, offline, .. } if members.len() == 2 && offline == vec![bob.public().identity]));
 }

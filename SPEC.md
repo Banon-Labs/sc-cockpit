@@ -151,6 +151,18 @@ Needs a relay server run by this project. All of it is opt-in.
   the list is always shared with the party.
 - Leader controls: squads, private mode (only the leader invites), removing
   members and blocking them from rejoining that party.
+  **Decided (squads):** named sub-groups. The leader splits the party into
+  named squads (e.g. Alpha, Bravo); members see their squad grouped first
+  and can send presets/beacons to their squad only. Nothing else changes.
+  Only the leader creates, renames and removes squads and assigns members;
+  a member is in at most one squad, and may be in none. Squad names follow
+  the display-name rules (24 characters, control and invisible characters
+  stripped). Squads travel sealed inside the party like everything else:
+  the relay learns no squad names or membership. Members who join later get
+  the current squads; a member who leaves or is removed leaves their squad.
+  The party list shows the viewer's squad first, then the other squads,
+  then members in no squad. Presets, emotes and beacons can go to "my squad
+  only" (a squad-only beacon goes to no friends).
 - Preset messages and emotes only, no free text.
 - Moderation (**decided**): none on the server in v1. The only free text is
   the display name, seen only by accepted friends and approved party members.
@@ -236,7 +248,10 @@ Needs a relay server run by this project. All of it is opt-in.
 - Packaging: **decided: AppImage** for Linux. No sandbox, so the
   app can read `/proc`, the Wine prefix, `~/.config/starcitizen-lug`, the
   Hyprland socket and `/dev/uinput`. Self-update (SS9) replaces the AppImage from
-  a release feed. Where releases are hosted is open. **Decided:** the AppImage carries the app and `gtk4-layer-shell` and
+  a release feed. **Decided:** releases are hosted on GitHub Releases of
+  `Banon-Labs/sc-cockpit` (feed format and signing: `docs/RELEASES.md`); GitHub
+  sees each update check's IP address and app version, and the privacy notice
+  (`docs/PRIVACY.md`) says so. **Decided:** the AppImage carries the app and `gtk4-layer-shell` and
   uses the system's GTK 4 (4.12 or newer) and its Wayland and graphics
   libraries; it says so plainly on systems with an older GTK. The usual GTK
   bundler forces the X11 backend, which has no layer-shell, so the packaging
@@ -254,6 +269,8 @@ Needs a relay server run by this project. All of it is opt-in.
 - Social server: **decided: in v1** (SPEC §8). Opens new questions
   before it can be built: who hosts the relay and where, how sign-in works,
   moderation of presets and blocks, data kept and for how long, and the
-  privacy notice. Hosting is decided later: the relay protocol
-  and code come first, the host is picked before release. The rest of v1 must still work with the server off or
+  privacy notice. **Decided:** the relay runs on a small VPS the
+  project owns, terminating TLS itself (`--tls-cert`/`--tls-key`) with no
+  proxy in front, so nothing logs requests. The host name is picked before
+  release. The rest of v1 must still work with the server off or
   unreachable, and nothing is sent until the user opts in.

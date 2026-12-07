@@ -68,6 +68,45 @@ pub fn find_install(config_home: Option<&Path>, home: Option<&Path>) -> Option<I
     game_dir.is_dir().then_some(Install { prefix: Some(prefix), game_dir, found_by: FoundBy::LugDefault })
 }
 
+/// The Wine prefix of a game folder at the LUG Helper's default place under it
+/// (`<prefix>/drive_c/Program Files/Roberts Space Industries/StarCitizen`).
+fn prefix_of(game_dir: &Path) -> Option<PathBuf> {
+    let sub = Path::new(DEFAULT_GAME_SUBPATH);
+    if !game_dir.ends_with(sub) {
+        return None;
+    }
+    game_dir.ancestors().nth(sub.components().count()).map(Path::to_path_buf)
+}
+
+/// A folder the user named by hand: the `StarCitizen` folder that holds the
+/// channels, or one channel folder in it (it has a `build_manifest.id`).
+pub fn manual_install(dir: &Path) -> Result<Install, String> {
+    let game_dir = if dir.join("build_manifest.id").is_file() {
+        dir.parent().ok_or_else(|| format!("{}: a channel folder needs the game folder above it", dir.display()))?.to_path_buf()
+    } else {
+        dir.to_path_buf()
+    };
+    if !game_dir.is_dir() {
+        return Err(format!("game folder {} does not exist", game_dir.display()));
+    }
+    let inst = Install::manual(game_dir.clone(), prefix_of(&game_dir));
+    if inst.channels().is_empty() {
+        return Err(format!("{} holds no channel folders (LIVE, PTU, ... with a build_manifest.id)", game_dir.display()));
+    }
+    Ok(inst)
+}
+
+pub const NOT_FOUND: &str = "Star Citizen install not found (looked in the LUG Helper settings and ~/Games/star-citizen); name the game folder with --game-dir or game_dir in settings.toml";
+
+/// The user's folder when one is set (no fallback: a wrong folder is said so),
+/// else the LUG Helper's install.
+pub fn locate(manual: Option<&Path>, config_home: Option<&Path>, home: Option<&Path>) -> Result<Install, String> {
+    match manual {
+        Some(dir) => manual_install(dir),
+        None => find_install(config_home, home).ok_or_else(|| NOT_FOUND.to_owned()),
+    }
+}
+
 impl Install {
     pub fn manual(game_dir: PathBuf, prefix: Option<PathBuf>) -> Self {
         Self { prefix, game_dir, found_by: FoundBy::Manual }
@@ -151,6 +190,52 @@ impl Channel {
     }
 }
 
+/// Why a channel was picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picked {
+    /// The user chose it.
+    Chosen,
+    /// The running game is on it.
+    Running,
+    /// It is the only one.
+    Only,
+    /// Several exist and none was chosen: LIVE if present, else the first.
+    Default,
+}
+
+/// The channel to use: the user's choice, else the running game's, else the
+/// only one, else LIVE, else the first. A choice that is not in the install
+/// is an error, not replaced by another channel.
+pub fn pick_channel(channels: &[Channel], chosen: Option<&str>, running: Option<&str>) -> Result<(Channel, Picked), String> {
+    let find = |n: &str| channels.iter().find(|c| c.name.eq_ignore_ascii_case(n)).cloned();
+    let names = || channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
+    if channels.is_empty() {
+        return Err("no channel folders in the install".into());
+    }
+    if let Some(n) = chosen {
+        return find(n).map(|c| (c, Picked::Chosen)).ok_or_else(|| format!("channel {n} is not in the install (it has {})", names()));
+    }
+    if let Some(c) = running.and_then(find) {
+        return Ok((c, Picked::Running));
+    }
+    if channels.len() == 1 {
+        return Ok((channels[0].clone(), Picked::Only));
+    }
+    Ok((find("LIVE").unwrap_or_else(|| channels[0].clone()), Picked::Default))
+}
+
+/// What the user should know about the pick, if anything.
+pub fn pick_note(channels: &[Channel], picked: &Channel, why: &Picked, running: Option<&str>) -> Option<String> {
+    let names = channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
+    match (why, running) {
+        (Picked::Chosen, Some(r)) if !r.eq_ignore_ascii_case(&picked.name) => {
+            Some(format!("the running game is {r}, but you chose {}: the buttons use {}'s keybinds", picked.name, picked.name))
+        }
+        (Picked::Default, _) => Some(format!("{} channels ({names}): showing {}; choose one with CHANNEL or --channel", channels.len(), picked.name)),
+        _ => None,
+    }
+}
+
 /// A running game process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningGame {
@@ -221,6 +306,56 @@ mod tests {
         assert_eq!(find_install(Some(t.path()), Some(t.path())), None);
         fs::create_dir_all(t.path().join("Games/star-citizen").join(DEFAULT_GAME_SUBPATH)).unwrap();
         assert_eq!(find_install(None, Some(t.path())).unwrap().found_by, FoundBy::LugDefault);
+    }
+
+    #[test]
+    fn manual_folder_game_dir_or_channel() {
+        let t = tempfile::tempdir().unwrap();
+        let prefix = t.path().join("wine");
+        let game = prefix.join(DEFAULT_GAME_SUBPATH);
+        fs::create_dir_all(game.join("PTU")).unwrap();
+        fs::write(game.join("PTU/build_manifest.id"), "{}").unwrap();
+        let a = manual_install(&game).unwrap();
+        assert_eq!((a.game_dir.clone(), a.prefix.clone(), a.found_by), (game.clone(), Some(prefix.clone()), FoundBy::Manual));
+        // A channel folder names its game folder.
+        assert_eq!(manual_install(&game.join("PTU")).unwrap(), a);
+        // Elsewhere there is no prefix to infer.
+        let other = t.path().join("SC");
+        fs::create_dir_all(other.join("LIVE")).unwrap();
+        fs::write(other.join("LIVE/build_manifest.id"), "{}").unwrap();
+        assert_eq!(manual_install(&other).unwrap().prefix, None);
+        assert!(manual_install(&t.path().join("missing")).unwrap_err().contains("does not exist"));
+        assert!(manual_install(t.path()).unwrap_err().contains("no channel folders"));
+        // A manual folder wins over discovery and a bad one is not silently replaced.
+        assert_eq!(locate(Some(&other), None, Some(t.path())).unwrap().game_dir, other);
+        assert!(locate(Some(&t.path().join("missing")), None, None).is_err());
+        assert_eq!(locate(None, None, None).unwrap_err(), NOT_FOUND);
+    }
+
+    fn chans(names: &[&str]) -> Vec<Channel> {
+        names.iter().map(|n| Channel { name: (*n).into(), dir: PathBuf::from(n), manifest: None }).collect()
+    }
+
+    #[test]
+    fn channel_choice() {
+        let all = chans(&["EPTU", "LIVE", "PTU"]);
+        let pick = |c, r| pick_channel(&all, c, r).map(|(ch, why)| (ch.name, why));
+        assert_eq!(pick(Some("ptu"), Some("LIVE")).unwrap(), ("PTU".into(), Picked::Chosen));
+        assert!(pick(Some("TECH"), None).unwrap_err().contains("EPTU, LIVE, PTU"));
+        assert_eq!(pick(None, Some("PTU")).unwrap(), ("PTU".into(), Picked::Running));
+        assert_eq!(pick(None, Some("GONE")).unwrap(), ("LIVE".into(), Picked::Default));
+        assert_eq!(pick(None, None).unwrap(), ("LIVE".into(), Picked::Default));
+        let no_live = chans(&["EPTU", "PTU"]);
+        assert_eq!(pick_channel(&no_live, None, None).unwrap().0.name, "EPTU");
+        let one = chans(&["PTU"]);
+        assert_eq!(pick_channel(&one, None, None).unwrap().1, Picked::Only);
+        assert!(pick_channel(&[], None, None).is_err());
+
+        let (live, ptu) = (&all[1], &all[2]);
+        assert_eq!(pick_note(&all, live, &Picked::Default, None).unwrap(), "3 channels (EPTU, LIVE, PTU): showing LIVE; choose one with CHANNEL or --channel");
+        assert!(pick_note(&all, live, &Picked::Chosen, Some("PTU")).unwrap().contains("running game is PTU, but you chose LIVE"));
+        assert_eq!(pick_note(&all, ptu, &Picked::Chosen, Some("PTU")), None);
+        assert_eq!(pick_note(&all, ptu, &Picked::Running, Some("PTU")), None);
     }
 
     #[test]

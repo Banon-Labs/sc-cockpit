@@ -1,5 +1,6 @@
 //! Whether the game window has keyboard focus (SPEC §7, §10): one of the two
-//! desktop-specific parts. Hyprland: its IPC socket's `activewindow`, compared
+//! desktop-specific parts (the other, keeping the dashboard on top without
+//! focus, is `ontop.rs`). Hyprland: its IPC socket's `activewindow`, compared
 //! by process id with the running game. Only the pid is read; nothing about
 //! the focused window is kept or logged.
 
@@ -15,7 +16,7 @@ pub enum Focus {
     Unknown,
 }
 
-fn hyprland_socket() -> Option<PathBuf> {
+pub(crate) fn hyprland_socket() -> Option<PathBuf> {
     let sig = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
     let run = std::env::var_os("XDG_RUNTIME_DIR")?;
     Some(Path::new(&run).join("hypr").join(sig).join(".socket.sock"))

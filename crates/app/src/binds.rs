@@ -1,32 +1,29 @@
 //! Loading the player's binds and resolving the dashboard buttons.
 
-use std::path::PathBuf;
-
 use sc_cockpit_core::buttons::{self, ButtonList, Resolved, Trigger};
-use sc_cockpit_core::discovery::{self, Channel};
+use sc_cockpit_core::discovery::Channel;
 use sc_cockpit_core::keybinds::{DefaultProfile, Rebind, parse_actionmaps};
 use sc_cockpit_core::{cryxml, p4k};
 
 pub const DEFAULT_PROFILE: &str = "Data\\Libs\\Config\\defaultProfile.xml";
 
-/// The channel to use: the running game's, else LIVE, else the first.
+/// The channel to use (see [`crate::install`]); a note about the pick goes to stderr.
 pub fn channel() -> Result<Channel, String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let inst = discovery::find_install(discovery::config_home().as_deref(), home.as_deref())
-        .ok_or("Star Citizen install not found (looked in the LUG Helper settings and ~/Games/star-citizen)")?;
-    let channels = inst.channels();
-    let running = discovery::running_games(std::path::Path::new("/proc")).into_iter().find_map(|g| g.channel);
-    let want = running.unwrap_or_else(|| "LIVE".into());
-    channels.iter().find(|c| c.name == want).or_else(|| channels.first()).cloned().ok_or_else(|| "no channel folders in the install".into())
+    let u = crate::install::in_use()?;
+    if let Some(n) = &u.note {
+        eprintln!("channel: {n}");
+    }
+    Ok(u.channel)
 }
 
 /// The game's defaults, the player's rebinds and the raw `actionmaps.xml`
 /// (`None` when the file does not exist yet).
 pub fn load_parts(ch: &Channel) -> Result<(DefaultProfile, Vec<Rebind>, Option<String>), String> {
     let p4k_path = ch.data_p4k();
-    let m = p4k::find(&p4k_path, DEFAULT_PROFILE).map_err(|e| e.to_string())?;
-    let raw = p4k::read(&p4k_path, &m, 16 << 20).map_err(|e| e.to_string())?;
-    let root = cryxml::parse(&raw).map_err(|e| e.to_string())?;
+    let at = |e: &dyn std::fmt::Display| format!("{}: {e}", p4k_path.display());
+    let m = p4k::find(&p4k_path, DEFAULT_PROFILE).map_err(|e| at(&e))?;
+    let raw = p4k::read(&p4k_path, &m, 16 << 20).map_err(|e| at(&e))?;
+    let root = cryxml::parse(&raw).map_err(|e| format!("{DEFAULT_PROFILE} in {}: {e}", p4k_path.display()))?;
     let defaults = DefaultProfile::from_element(&root);
     let (rebinds, text) = match std::fs::read_to_string(ch.actionmaps()) {
         Ok(t) => (parse_actionmaps(&t).map_err(|e| e.to_string())?, Some(t)),
@@ -34,6 +31,13 @@ pub fn load_parts(ch: &Channel) -> Result<(DefaultProfile, Vec<Rebind>, Option<S
         Err(e) => return Err(format!("{}: {e}", ch.actionmaps().display())),
     };
     Ok((defaults, rebinds, text))
+}
+
+/// The buttons for the channel called `name` in the install in use.
+pub fn load_named(name: &str) -> Result<Vec<Resolved>, String> {
+    let inst = crate::install::install()?;
+    let ch = inst.channels().into_iter().find(|c| c.name == name).ok_or_else(|| format!("channel {name} is gone from {}", inst.game_dir.display()))?;
+    load(&ch)
 }
 
 pub fn load(ch: &Channel) -> Result<Vec<Resolved>, String> {
