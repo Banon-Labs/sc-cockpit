@@ -79,18 +79,13 @@ Trusted comments (exact text, set with `minisign -t`):
 | the AppImage             | `sc-cockpit appimage 0.2.0` |
 | `sc-cockpit-feed.json`   | `sc-cockpit feed 0.2.0`     |
 
-## Making the release key (once, offline)
+## The release key
 
-On the offline machine:
-
-```sh
-minisign -G -p sc-cockpit-release.pub -s sc-cockpit-release.key
-```
-
-The `.pub` file's second line (starting `RW`) is the public key: put it in
-`RELEASE_PUBLIC_KEY` as `Some("RW...")` and commit. Keep the `.key` file and
-its password offline. Losing it means users must install the next release by
-hand with a new key built in.
+The key pair was made once with `minisign -G` (key id 593EFF381E17A031). The
+public key is in `packaging/minisign.pub` and built in as `RELEASE_PUBLIC_KEY`.
+The secret key is the maintainer's `~/.minisign/minisign.key` (minisign's
+default path), with its password; keep both offline. Losing them means users
+must install the next release by hand with a new key built in.
 
 ## Signing and publishing a release
 
@@ -103,16 +98,16 @@ The example is version 0.2.0.
 3. On the offline machine, sign both files:
 
    ```sh
-   minisign -S -s sc-cockpit-release.key -t "sc-cockpit appimage 0.2.0" -m sc-cockpit-0.2.0-x86_64.AppImage
-   minisign -S -s sc-cockpit-release.key -t "sc-cockpit feed 0.2.0" -m sc-cockpit-feed.json
+   minisign -S -t "sc-cockpit appimage 0.2.0" -m sc-cockpit-0.2.0-x86_64.AppImage
+   minisign -S -t "sc-cockpit feed 0.2.0" -m sc-cockpit-feed.json
    ```
 
    Each writes `<file>.minisig` next to the file.
 4. Check both before publishing:
 
    ```sh
-   minisign -V -p sc-cockpit-release.pub -m sc-cockpit-0.2.0-x86_64.AppImage
-   minisign -V -p sc-cockpit-release.pub -m sc-cockpit-feed.json
+   minisign -V -p packaging/minisign.pub -m sc-cockpit-0.2.0-x86_64.AppImage
+   minisign -V -p packaging/minisign.pub -m sc-cockpit-feed.json
    ```
 
    Each should succeed and show the trusted comment from step 3.

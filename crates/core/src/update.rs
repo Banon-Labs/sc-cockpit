@@ -32,10 +32,10 @@ use serde::Deserialize;
 /// with `.minisig` added.
 pub const RELEASE_FEED_URL: Option<&str> = Some("https://github.com/Banon-Labs/sc-cockpit/releases/latest/download/sc-cockpit-feed.json");
 
-/// The release public key: the base64 line of `minisign.pub` (the second
-/// line, starting `RW`), e.g. `Some("RWQ...")`. Generated offline by the
-/// maintainer (`docs/RELEASES.md`); not set yet.
-pub const RELEASE_PUBLIC_KEY: Option<&str> = None;
+/// The release public key: the base64 line of the maintainer's `minisign.pub`
+/// (key id 593EFF381E17A031; also in `packaging/minisign.pub`). The secret key
+/// is kept offline (`docs/RELEASES.md`).
+pub const RELEASE_PUBLIC_KEY: Option<&str> = Some("RWQxoBceOP8+Wfx8zN9e2qhpd8jdKZGtwFrbTdBZ4fNvczCGbywxyjF1");
 
 // ---------------------------------------------------------------------------
 
